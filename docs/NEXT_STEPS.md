@@ -1,5 +1,26 @@
 # Optional research and deployment work
 
+## Current continuation (updated 2026-12-01)
+
+The selected-scope software is accepted. The requested independent ORAM
+leaf/timing replication is already represented by multiple preregistered
+fresh-workload studies, including rank-64 Zipf/Markov data collected with a
+separate bucket-service process and a frozen trial-bootstrap AUC. Those local
+results are independently verified and remain bounded empirical evidence;
+they do not establish ORAM indistinguishability, remote network privacy, or
+TEE protection.
+
+The next unfinished socket-boundary milestone is the independent verifier.
+The final evaluator now recomputes controls before it will inspect C–G,
+requires exact A/B and C–G collection selections, checks paired private
+schedules, and emits separate attacker predictions and private labels. Its
+focused synthetic test module passes 18 tests. No socket study was collected.
+Implement a verifier that independently reconstructs raw manifests, features,
+session splits, predictions, trial metrics, bootstrap intervals, and stop-rule
+compliance. It must not use saved predictions as model inputs. Only after the
+verifier is complete and checked should the phased runner be extended to
+produce a final evaluation and a new, gated study bundle.
+
 ## Current focus (updated 2026-10-30)
 
 The fresh-seed rank-64 transition attack has now been collected and checked.
@@ -72,14 +93,12 @@ phases keep their partial files and metadata. A successful protected
 collection is marked pending evaluation; the runner does not claim the
 experiment is fully evaluated.
 
-**Next:** implement the independent bundle verifier and final target analysis.
-Rebuild manifests, features, splits, predictions, trial metrics, confidence
-intervals, and stop-rule compliance without reading saved predictions as
-inputs. Do not collect the 30-trial study until that verifier is ready. Only
-if both actual controls pass may C–G be collected. Keep earlier in-process
-studies separate and do not treat absent protected scores as privacy evidence.
-Hardware-backed execution remains unimplemented; no local timing result is a
-security proof.
+**Next:** finish the independent socket bundle verifier, add adversarial
+tamper tests, and wire its receipt into the phased runner. Do not collect the
+30-trial socket study until that verifier is ready. Only if both actual
+controls pass may C–G be collected. Keep earlier in-process studies separate
+and do not treat absent protected scores as privacy evidence. Hardware-backed
+execution remains unimplemented; no local timing result is a security proof.
 
 ## Immediate continuation (updated 2026-10-30)
 

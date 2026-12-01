@@ -1,6 +1,16 @@
 # Project progress snapshot
 
-**Updated:** 2026-10-30. Rust runtime source remains `24ded25d` on
+**Updated:** 2026-12-01. Current continuation is on
+`codex/oblivion-research-platform` at `39e3d39e5`, with the socket-boundary
+final evaluator in progress. It now pairs private schedules across A/B and
+C–G, and it scores C–G only after the recomputed A/B gates pass. The focused
+socket attack test module passes 18 tests, including synthetic gate failure,
+gate success, malformed protected input after failure, and schedule mismatch
+checks. No socket-boundary study data has been collected. The independent
+bundle verifier remains the next prerequisite before any full collection.
+
+Historical status follows. Rust runtime source at the selected-scope gate was
+`24ded25d` on
 `codex/oblivion-research-platform`; the rank-64 study ran at `e7813b99`, and
 the independent bundle verifier/tests were added in `d5d90054`. The frequency
 secondary plan and verifier/tests were pushed in `80678c6d` and `22bb0024`.

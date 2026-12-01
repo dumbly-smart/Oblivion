@@ -2,6 +2,19 @@
 
 **Selected-scope acceptance:** the [serial local gate](../experiments/results/validation-20261023-serial/commands.json) passed all ten commands, including 91 core Rust tests, one reference test, 120 Python tests without skips and the million-operation oracle. [Before/after source fingerprints](../experiments/results/validation-20261023-serial/metadata.json) match: `a83d606782f63e9f5c9f8b95a3c80b299f57da30c916de670f61751e8068becc`. All three jobs in [hosted run 39971009249](https://github.com/dumbly-smart/Oblivion/actions/runs/39971009249) for `ade31d2c` passed. The selected roadmap software and empirical deliverables, local gate and hosted source gate are accepted within the documented boundaries. [PR #1](https://github.com/dumbly-smart/Oblivion/pull/1) is ready for delivery; no merge is claimed. Subsequent closing Markdown-only checks are accessible on the PR and do not create a new unfinished source requirement.
 
+## 2026-12-01: socket-boundary final evaluation
+
+Implemented `analyze_final` for the preregistered loopback socket study. It
+recomputes the A/B controls, preserves the stop rule without opening the
+protected collection after a failed control, verifies exact C–G selection and
+paired private schedules after a pass, and writes predictions separately
+from private labels. A/B schedules are also checked against each other.
+Validation command: `.venv/bin/python -m unittest
+research.tests.test_socket_invocation_attack` — 18 tests passed. These are
+synthetic unit fixtures; no preregistered socket study was collected, so no
+socket attack score is available. The final result still needs the separate
+independent bundle verifier before collection is allowed.
+
 The later failed [historical run 39969711451](https://github.com/dumbly-smart/Oblivion/actions/runs/39969711451) remains preserved: Rust failed while analysis/stress passed, and its specific cause remains unproved. [Three-arm scheduling diagnostics](PIPELINE_TEST_SCHEDULING.md) reproduced authenticated timeouts under CPU contention: pinned two-CPU parallel tests had two timeouts, the same serial suite passed, and one CPU with 16 competitors produced an actual 218 ms Timeout with both PIR operations and 128 storage events. Correctness suites explicitly use `--test-threads=1`; production budgets, benchmark concurrency and retry behavior are unchanged.
 
 After adding the isolated ORAM service and fresh timing study, the current

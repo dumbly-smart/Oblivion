@@ -116,6 +116,7 @@
 - Add final evaluation that accepts A/B control collection and, only after a verified passing gate, a separate C–G collection.
 - Add `verify_bundle(config, bundle_root, receipt_path) -> dict` that independently recomputes manifests, features, session splits, predictions, trial metrics, confidence intervals, and stop-rule compliance.
 
+- [x] **Prerequisite: Implement final evaluator** that recomputes A/B controls, never opens C–G after a failed gate, validates paired private schedules, and writes predictions separately from private labels. Synthetic final-analysis tests pass; no study has been collected.
 - [ ] **Step 1: Write verifier tests** for raw hash changes, truth/feature contamination, target data after a failed gate, missing target modes after a passing gate, and replayed A/B/C–G predictions.
 - [ ] **Step 2: Run focused verifier tests and confirm each rejection is exercised.**
 - [ ] **Step 3: Implement independent reconstruction from immutable raw collections; never consume saved predictions as model inputs.**
