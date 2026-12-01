@@ -380,12 +380,12 @@ def _check_collection(
     actual_modes = {
         item.name
         for item in collection.iterdir()
-        if item.is_dir() and item.name not in ("config.json", "mode-selection.json")
+        if item.is_dir()
     }
     _require(actual_modes == set(modes), f"{phase_name} collection has extra modes")
     _require(
         {item.name for item in collection.iterdir()}
-        == {"config.json", "mode-selection.json", *modes},
+        == {"config.json", "mode-selection.json", "metrics.jsonl", *modes},
         f"{phase_name} collection has unexpected top-level entries",
     )
     manifest_name = phase.get("raw_manifest_file")
@@ -395,7 +395,7 @@ def _check_collection(
     _same_json(actual_manifest, recorded_manifest, f"{phase_name} raw manifest")
     _same_json(actual_manifest, phase.get("raw_manifest"), f"{phase_name} phase manifest")
 
-    expected_paths = {"config.json", "mode-selection.json"}
+    expected_paths = {"config.json", "mode-selection.json", "metrics.jsonl"}
     session_names = {
         f"{trial}-{session}"
         for trial in range(FROZEN_CONFIG["trials"])
@@ -408,10 +408,19 @@ def _check_collection(
         for session_name in session_names:
             expected_paths.add(f"{mode}/{session_name}/ground-truth.jsonl")
             expected_paths.add(f"{mode}/{session_name}/socket-observer.jsonl")
+            expected_paths.add(f"{mode}/{session_name}/observer.jsonl")
+            expected_paths.add(f"{mode}/{session_name}/storage-observer.jsonl")
+            expected_paths.add(f"{mode}/{session_name}/private.jsonl")
             session_directory = mode_directory / session_name
             _require(
                 {item.name for item in session_directory.iterdir()}
-                == {"ground-truth.jsonl", "socket-observer.jsonl"},
+                == {
+                    "ground-truth.jsonl",
+                    "socket-observer.jsonl",
+                    "observer.jsonl",
+                    "storage-observer.jsonl",
+                    "private.jsonl",
+                },
                 f"{phase_name} session has unexpected entries",
             )
     manifest_paths = {item["path"] for item in actual_manifest["files"]}

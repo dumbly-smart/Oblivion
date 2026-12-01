@@ -60,15 +60,26 @@ def write_collection(directory, modes, signal):
     directory.mkdir(parents=True)
     write_json(directory / "config.json", analysis.FROZEN_CONFIG)
     write_json(directory / "mode-selection.json", {"version": 1, "modes": list(modes)})
+    (directory / "metrics.jsonl").write_text('{"fixture":"metrics"}\n', encoding="utf-8")
     for mode in modes:
         for trial in range(analysis.FROZEN_CONFIG["trials"]):
             for session in range(analysis.FROZEN_CONFIG["sessions"]):
+                session_path = directory / mode / f"{trial}-{session}"
                 write_session(
-                    directory / mode / f"{trial}-{session}",
+                    session_path,
                     mode,
                     labels=sorted_labels(trial, session),
                     timing_signal=signal,
                 )
+                for name in (
+                    "observer.jsonl",
+                    "storage-observer.jsonl",
+                    "private.jsonl",
+                ):
+                    (session_path / name).write_text(
+                        json.dumps({"fixture": name}, sort_keys=True) + "\n",
+                        encoding="utf-8",
+                    )
 
 
 def sorted_labels(trial, session):
@@ -301,7 +312,7 @@ class SocketInvocationBundleVerifierTests(unittest.TestCase):
 
         self.assertEqual(result["status"], "verified")
         self.assertEqual(result["verified_modes"], list(MODES))
-        self.assertEqual(result["raw_file_count"], 1684)
+        self.assertEqual(result["raw_file_count"], 4206)
         self.assertEqual(result["session_count"], 840)
         self.assertEqual(result["prediction_count"], 30 * 2 * (5 * 8 + 2 * 16))
         self.assertTrue(receipt.is_file())
@@ -387,6 +398,43 @@ class SocketInvocationBundleVerifierTests(unittest.TestCase):
 
         self.assertEqual(result["status"], "verified")
         self.assertEqual(result["prediction_count"], 30 * 2 * (5 * 8 + 2 * 16))
+
+    def test_non_socket_diagnostics_are_not_model_features(self):
+        bundle = self.copy_bundle(self.passing_template, "diagnostic-only-change")
+        (bundle / "protected-raw/metrics.jsonl").write_text(
+            '{"mode":"G","active":true,"fixture":"private diagnostic"}\n',
+            encoding="utf-8",
+        )
+        (bundle / "protected-raw/G/0-0/observer.jsonl").write_text(
+            '{"registry_index":4,"fixture":"server observer"}\n',
+            encoding="utf-8",
+        )
+        (bundle / "protected-raw/G/0-0/private.jsonl").write_text(
+            '{"execution_ns":987654321,"fixture":"private trace"}\n',
+            encoding="utf-8",
+        )
+        refresh_manifest(bundle, "protected")
+
+        result = verify_bundle(
+            analysis.FROZEN_CONFIG,
+            bundle,
+            bundle / "verified-diagnostic-only-change.json",
+        )
+
+        self.assertEqual(result["status"], "verified")
+        self.assertEqual(result["mean_roc_auc_by_mode"], {mode: 1.0 for mode in MODES})
+
+    def test_missing_non_socket_trace_is_rejected(self):
+        bundle = self.copy_bundle(self.passing_template, "missing-auxiliary")
+        (bundle / "protected-raw/G/0-0/private.jsonl").unlink()
+        refresh_manifest(bundle, "protected")
+
+        with self.assertRaisesRegex(BundleVerificationError, "unexpected entries"):
+            verify_bundle(
+                analysis.FROZEN_CONFIG,
+                bundle,
+                bundle / "rejected-missing-auxiliary.json",
+            )
 
     def test_truth_label_or_feature_contaminated_prediction_is_rejected(self):
         bundle = self.copy_bundle(self.passing_template, "prediction-contamination")
