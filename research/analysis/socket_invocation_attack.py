@@ -336,6 +336,7 @@ def analyze_controls(
         for session in range(FROZEN_CONFIG["sessions"])
     }
     rows_by_mode = {mode: [] for mode in ("A", "B")}
+    private_schedules: dict[tuple[int, int], list[int]] = {}
     for mode in ("A", "B"):
         mode_directory = collection / mode
         if not mode_directory.is_dir():
@@ -345,6 +346,12 @@ def analyze_controls(
         for trial in range(FROZEN_CONFIG["trials"]):
             for session in range(FROZEN_CONFIG["sessions"]):
                 directory = collection / mode / f"{trial}-{session}"
+                schedule = _read_private_schedule(directory)
+                coordinate = (trial, session)
+                if mode == "A":
+                    private_schedules[coordinate] = schedule
+                elif private_schedules[coordinate] != schedule:
+                    raise StudyError("positive-control private schedules are not paired")
                 base = extract_socket_session(directory, mode, trial, session)
                 if len(base) != 8:
                     raise StudyError("control session has an unexpected visible sample count")
@@ -399,6 +406,132 @@ def analyze_controls(
     }
 
     analysis_directory.mkdir(parents=True, exist_ok=False)
+    _write_json(analysis_directory / "report.json", report)
+    _write_jsonl(analysis_directory / "predictions.jsonl", predictions)
+    _write_jsonl(analysis_directory / "private-labels.jsonl", private_labels)
+    return report
+
+
+def _validate_protected_collection(collection: Path) -> None:
+    if not collection.is_dir():
+        raise StudyError("protected collection directory is missing")
+    collected_config = _read_json_artifact(collection / "config.json")
+    _validate_frozen_config(collected_config)
+    selection = _read_json_artifact(collection / "mode-selection.json")
+    if (
+        set(selection) != {"version", "modes"}
+        or type(selection["version"]) is not int
+        or selection["version"] != 1
+        or selection["modes"] != list("CDEFG")
+    ):
+        raise StudyError("protected collection must contain exactly modes C through G")
+    if any((collection / mode).exists() for mode in "AB"):
+        raise StudyError("protected collection unexpectedly contains control modes")
+
+    expected_sessions = {
+        f"{trial}-{session}"
+        for trial in range(FROZEN_CONFIG["trials"])
+        for session in range(FROZEN_CONFIG["sessions"])
+    }
+    for mode in "CDEFG":
+        mode_directory = collection / mode
+        if not mode_directory.is_dir():
+            raise StudyError(f"protected collection is missing mode {mode}")
+        if {path.name for path in mode_directory.iterdir()} != expected_sessions:
+            raise StudyError(f"protected mode {mode} has missing or extra sessions")
+
+
+def analyze_final(
+    config: Mapping[str, object],
+    control_collection: Path,
+    protected_collection: Path | None,
+    new_analysis_directory: Path,
+) -> dict:
+    """Apply the control gate, then score protected modes only when it passes.
+
+    The protected path is deliberately not inspected unless both A and B clear
+    the preregistered thresholds. This preserves the stop rule even when the
+    caller passes a malformed or inaccessible protected path after failure.
+    """
+    _validate_frozen_config(config)
+    analysis_directory = Path(new_analysis_directory)
+    if analysis_directory.exists():
+        raise StudyError("analysis output directory already exists")
+    analysis_directory.mkdir(parents=True, exist_ok=False)
+
+    controls_report = analyze_controls(
+        config, control_collection, analysis_directory / "controls"
+    )
+    control_predictions = _read_trace(
+        analysis_directory / "controls" / "predictions.jsonl"
+    )
+    control_labels = _read_trace(
+        analysis_directory / "controls" / "private-labels.jsonl"
+    )
+    metrics_by_mode = dict(controls_report["metrics_by_mode"])
+
+    if not controls_report["positive_controls_passed"]:
+        report = dict(controls_report)
+        report.update(
+            phase="final",
+            mode_selection=["A", "B"],
+            protected_scoring="omitted_control_failure",
+        )
+        _write_json(analysis_directory / "report.json", report)
+        _write_jsonl(analysis_directory / "predictions.jsonl", control_predictions)
+        _write_jsonl(analysis_directory / "private-labels.jsonl", control_labels)
+        return report
+
+    if protected_collection is None:
+        raise StudyError("protected collection is required after controls pass")
+    protected = Path(protected_collection)
+    _validate_protected_collection(protected)
+
+    control_schedules = {
+        (trial, session): _read_private_schedule(
+            Path(control_collection) / "A" / f"{trial}-{session}"
+        )
+        for trial in range(FROZEN_CONFIG["trials"])
+        for session in range(FROZEN_CONFIG["sessions"])
+    }
+    predictions = list(control_predictions)
+    private_labels = list(control_labels)
+    for mode in "CDEFG":
+        rows = []
+        for trial in range(FROZEN_CONFIG["trials"]):
+            for session in range(FROZEN_CONFIG["sessions"]):
+                directory = protected / mode / f"{trial}-{session}"
+                schedule = _read_private_schedule(directory)
+                if schedule != control_schedules[(trial, session)]:
+                    raise StudyError(
+                        "protected and control private schedules are not paired"
+                    )
+                base = extract_socket_session(directory, mode, trial, session)
+                if len(base) != 8 and mode not in BATCHED_MODES:
+                    raise StudyError("protected session has an unexpected visible sample count")
+                if mode in BATCHED_MODES and len(base) != FROZEN_CONFIG["operations"]:
+                    raise StudyError("batched session does not cover every request opportunity")
+                rows.extend(context_attack.add_context_features(base))
+
+        metrics, mode_predictions, mode_labels = context_attack._evaluate_mode(
+            mode,
+            rows,
+            FROZEN_CONFIG["sessions"],
+            bootstrap_resamples=5000,
+            bootstrap_seed=20261221,
+            model_seed=20261220,
+        )
+        metrics_by_mode[mode] = metrics
+        predictions.extend(mode_predictions)
+        private_labels.extend(mode_labels)
+
+    report = dict(controls_report)
+    report.update(
+        phase="final",
+        mode_selection=list("ABCDEFG"),
+        protected_scoring="performed",
+        metrics_by_mode=metrics_by_mode,
+    )
     _write_json(analysis_directory / "report.json", report)
     _write_jsonl(analysis_directory / "predictions.jsonl", predictions)
     _write_jsonl(analysis_directory / "private-labels.jsonl", private_labels)

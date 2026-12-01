@@ -244,6 +244,30 @@ class SocketInvocationControlAnalysisTests(unittest.TestCase):
                     )
         return collection
 
+    def protected_collection(self, name, schedule_seed_offset=0):
+        collection = self.root / name
+        collection.mkdir()
+        (collection / "config.json").write_text(
+            json.dumps(attack.FROZEN_CONFIG), encoding="utf-8"
+        )
+        (collection / "mode-selection.json").write_text(
+            json.dumps({"version": 1, "modes": list("CDEFG")}), encoding="utf-8"
+        )
+        for mode in "CDEFG":
+            for trial in range(attack.FROZEN_CONFIG["trials"]):
+                for session in range(attack.FROZEN_CONFIG["sessions"]):
+                    labels = list(LABELS)
+                    random.Random(
+                        trial * 4 + session + schedule_seed_offset
+                    ).shuffle(labels)
+                    write_session(
+                        collection / mode / f"{trial}-{session}",
+                        mode,
+                        labels=labels,
+                        timing_signal="class",
+                    )
+        return collection
+
     def test_control_analysis_passes_when_both_positive_controls_are_learnable(self):
         collection = self.control_collection("pass-controls", "class")
         analysis = self.root / "pass-analysis"
@@ -293,6 +317,22 @@ class SocketInvocationControlAnalysisTests(unittest.TestCase):
         ]
         self.assertEqual({row["mode"] for row in predictions}, {"A", "B"})
         self.assertFalse(any(mode in report["metrics_by_mode"] for mode in "CDEFG"))
+
+    def test_control_analysis_rejects_unpaired_private_schedules(self):
+        collection = self.control_collection("unpaired-controls", "class")
+        labels = list(LABELS)
+        random.Random(99).shuffle(labels)
+        write_session(
+            collection / "B" / "0-0",
+            "B",
+            labels=labels,
+            timing_signal="class",
+        )
+
+        with self.assertRaisesRegex(StudyError, "schedules are not paired"):
+            attack.analyze_controls(
+                attack.FROZEN_CONFIG, collection, self.root / "unpaired-analysis"
+            )
 
     def test_each_positive_control_must_meet_both_frozen_auc_conditions(self):
         passing = {
@@ -351,6 +391,72 @@ class SocketInvocationControlAnalysisTests(unittest.TestCase):
             context_attack._bootstrap_interval(values, 5000, 20261221),
             context_attack._bootstrap_interval(values, 5000, 20261221),
         )
+
+    def test_final_evaluation_never_touches_protected_data_after_control_failure(self):
+        controls = self.control_collection("final-failed-controls", "constant")
+        protected = self.root / "must-not-be-read"
+        protected.write_text("protected data is deliberately invalid", encoding="utf-8")
+        output = self.root / "final-failed-analysis"
+
+        report = attack.analyze_final(
+            attack.FROZEN_CONFIG, controls, protected, output
+        )
+
+        self.assertFalse(report["positive_controls_passed"])
+        self.assertEqual(set(report["metrics_by_mode"]), {"A", "B"})
+        self.assertEqual(report["mode_selection"], ["A", "B"])
+        self.assertEqual(report["protected_scoring"], "omitted_control_failure")
+        predictions = [
+            json.loads(line)
+            for line in (output / "predictions.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual({row["mode"] for row in predictions}, {"A", "B"})
+
+    def test_final_evaluation_scores_c_to_g_only_after_passing_controls(self):
+        controls = self.control_collection("final-passing-controls", "class")
+        protected = self.protected_collection("final-protected")
+        output = self.root / "final-passing-analysis"
+
+        report = attack.analyze_final(
+            attack.FROZEN_CONFIG, controls, protected, output
+        )
+
+        self.assertTrue(report["positive_controls_passed"])
+        self.assertEqual(set(report["metrics_by_mode"]), set("ABCDEFG"))
+        self.assertEqual(report["mode_selection"], list("ABCDEFG"))
+        self.assertEqual(report["protected_scoring"], "performed")
+        self.assertEqual(len(report["metrics_by_mode"]["G"]["per_trial"]), 30)
+        predictions = [
+            json.loads(line)
+            for line in (output / "predictions.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual({row["mode"] for row in predictions}, set("ABCDEFG"))
+        self.assertTrue(all("true_function" not in row for row in predictions))
+
+    def test_final_evaluation_rejects_a_different_private_schedule_in_target_modes(self):
+        controls = self.control_collection("schedule-controls", "class")
+        protected = self.protected_collection("schedule-protected", schedule_seed_offset=1)
+
+        with self.assertRaises(StudyError):
+            attack.analyze_final(
+                attack.FROZEN_CONFIG,
+                controls,
+                protected,
+                self.root / "schedule-analysis",
+            )
+
+    def test_final_evaluation_rejects_missing_protected_modes_after_controls_pass(self):
+        controls = self.control_collection("missing-protected-controls", "class")
+        protected = self.protected_collection("missing-protected")
+        (protected / "G").rename(protected / "G-removed")
+
+        with self.assertRaisesRegex(StudyError, "missing mode G"):
+            attack.analyze_final(
+                attack.FROZEN_CONFIG,
+                controls,
+                protected,
+                self.root / "missing-protected-analysis",
+            )
 
     def test_control_analysis_requires_frozen_config_and_fresh_analysis_directory(self):
         existing_analysis = self.root / "existing-analysis"
