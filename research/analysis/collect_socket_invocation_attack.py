@@ -10,6 +10,7 @@ import json
 import math
 import os
 import platform
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -21,9 +22,14 @@ from research.analysis.invocation_boundary_attack import StudyError
 from research.analysis.socket_invocation_attack import (
     FROZEN_CONFIG,
     _positive_control_gates,
+    analyze_final,
     analyze_controls,
     _read_json_artifact,
     _validate_frozen_config,
+)
+from research.analysis.verify_socket_invocation_bundle import (
+    verify_bundle,
+    verify_control_phase,
 )
 
 
@@ -85,6 +91,7 @@ def _source_paths(root: Path) -> list[str]:
             "research/analysis/invocation_context_attack.py",
             "research/analysis/socket_invocation_attack.py",
             "research/analysis/collect_socket_invocation_attack.py",
+            "research/analysis/verify_socket_invocation_bundle.py",
         }
     )
     return sorted(paths)
@@ -146,6 +153,144 @@ def _capture_provenance(harness_binary: Path) -> dict:
             "load_average_1_5_15": load_average,
             "rustc": _command_output(["rustc", "--version"], root),
         },
+    }
+
+
+def _retain_provenance(bundle: Path, harness_binary: Path, provenance: dict) -> None:
+    """Keep the exact source and executable bytes named by the provenance."""
+    source_root = bundle / "provenance" / "source"
+    for relative, expected_hash in provenance["source_hashes"].items():
+        source = REPO_ROOT / relative
+        destination = source_root / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.copyfile(source, destination)
+        except OSError as error:
+            raise StudyError(f"cannot retain source snapshot: {relative}") from error
+        if sha256_file(destination) != expected_hash:
+            raise StudyError(f"source changed while retaining provenance: {relative}")
+
+    binary_relative = Path("provenance/oblivion-harness")
+    binary_copy = bundle / binary_relative
+    binary_copy.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.copyfile(harness_binary, binary_copy)
+    except OSError as error:
+        raise StudyError("cannot retain the harness executable") from error
+    if sha256_file(binary_copy) != provenance["binary_sha256"]:
+        raise StudyError("harness binary changed while retaining provenance")
+    provenance["source_snapshot_directory"] = "provenance/source"
+    provenance["bundle_harness_binary"] = binary_relative.as_posix()
+
+
+def _validate_final_report(report: Mapping[str, object], controls_passed: bool) -> None:
+    if (
+        type(report.get("version")) is not int
+        or report.get("version") != 1
+        or report.get("phase") != "final"
+        or report.get("positive_controls_passed") is not controls_passed
+    ):
+        raise StudyError("final evaluator returned an incompatible report")
+    try:
+        _validate_frozen_config(report["config"])
+    except (KeyError, TypeError) as error:
+        raise StudyError("final report does not carry the frozen config") from error
+    expected_modes = list("ABCDEFG") if controls_passed else ["A", "B"]
+    if report.get("mode_selection") != expected_modes:
+        raise StudyError("final report has an invalid mode selection")
+    if report.get("protected_scoring") != (
+        "performed" if controls_passed else "omitted_control_failure"
+    ):
+        raise StudyError("final report has an invalid protected-scoring state")
+    metrics = report.get("metrics_by_mode")
+    if not isinstance(metrics, Mapping) or set(metrics) != set(expected_modes):
+        raise StudyError("final report contains missing or unexpected mode scores")
+    controls_report = dict(report)
+    controls_report.update(
+        phase="positive_controls",
+        mode_selection=["A", "B"],
+        protected_scoring=(
+            "not_in_control_phase" if controls_passed else "omitted_control_failure"
+        ),
+        metrics_by_mode={mode: metrics[mode] for mode in ("A", "B")},
+    )
+    _validate_control_report(controls_report)
+
+
+def _final_evaluation_phase(
+    bundle: Path,
+    analyzer: Callable[..., dict],
+    controls_passed: bool,
+) -> dict:
+    started = _utc_now()
+    output = bundle / "final-analysis"
+    try:
+        report = analyzer(
+            FROZEN_CONFIG,
+            bundle / "control-raw",
+            bundle / "protected-raw",
+            output,
+        )
+        _validate_final_report(report, controls_passed)
+        report_path = output / "report.json"
+        if not report_path.is_file():
+            raise StudyError("final evaluator did not persist its report")
+        manifest = _file_manifest(output)
+        status = "complete"
+        error = None
+        report_hash = sha256_file(report_path)
+        protected_scoring = report["protected_scoring"]
+    except Exception as failure:
+        status = "failed"
+        error = f"{type(failure).__name__}: {failure}"
+        manifest = _file_manifest(output)
+        report_hash = None
+        protected_scoring = None
+    return {
+        "started_utc": started,
+        "completed_utc": _utc_now(),
+        "status": status,
+        "error": error,
+        "positive_controls_passed": controls_passed,
+        "protected_scoring": protected_scoring,
+        "report_sha256": report_hash,
+        "analysis_manifest": manifest,
+    }
+
+
+def _control_verification_phase(
+    bundle: Path,
+    verifier: Callable[..., dict],
+    expected_gate: bool,
+) -> dict:
+    started = _utc_now()
+    receipt_path = bundle / "control-verification.json"
+    try:
+        receipt = verifier(FROZEN_CONFIG, bundle, receipt_path)
+        if (
+            not isinstance(receipt, Mapping)
+            or receipt.get("status") != "verified"
+            or receipt.get("positive_controls_passed") is not expected_gate
+            or not receipt_path.is_file()
+        ):
+            raise StudyError("independent verifier returned a different control decision")
+        status = "complete"
+        error = None
+        passed = expected_gate
+        receipt_hash = sha256_file(receipt_path)
+    except Exception as failure:
+        status = "failed"
+        error = f"{type(failure).__name__}: {failure}"
+        passed = None
+        receipt_hash = sha256_file(receipt_path) if receipt_path.is_file() else None
+    return {
+        "started_utc": started,
+        "completed_utc": _utc_now(),
+        "status": status,
+        "error": error,
+        "positive_controls_passed": passed,
+        "receipt_file": receipt_path.name,
+        "receipt_sha256": receipt_hash,
     }
 
 
@@ -392,6 +537,8 @@ def run_experiment(
     *,
     command_runner: Callable[..., object] | None = None,
     control_analyzer: Callable[..., dict] | None = None,
+    control_verifier: Callable[..., dict] | None = None,
+    final_analyzer: Callable[..., dict] | None = None,
 ) -> dict:
     """Collect A/B first, then collect C–G only after the frozen controls pass."""
     source_config = Path(config_path).resolve()
@@ -412,11 +559,18 @@ def run_experiment(
 
     runner = command_runner or subprocess.run
     analyzer = control_analyzer or analyze_controls
+    verifier = control_verifier
+    if verifier is None and control_analyzer is None:
+        verifier = verify_control_phase
+    finalizer = final_analyzer
+    if finalizer is None and control_analyzer is None:
+        finalizer = analyze_final
     provenance = _capture_provenance(binary)
     if provenance["source_dirty_paths"]:
         raise StudyError("socket study collection requires a clean source worktree")
     bundle.mkdir(parents=True, exist_ok=False)
     (bundle / "config.json").write_bytes(config_bytes)
+    _retain_provenance(bundle, binary, provenance)
     document = {
         "version": 1,
         "status": "running_control_collection",
@@ -475,10 +629,45 @@ def run_experiment(
         document["completed_utc"] = _utc_now()
         _write_json(bundle / "experiment.json", document)
         return document
+    if verifier is not None:
+        document["status"] = "running_control_verification"
+        _write_json(bundle / "experiment.json", document)
+        verification_phase = _control_verification_phase(
+            bundle, verifier, controls_passed
+        )
+        document["phases"]["control_verification"] = verification_phase
+        _write_json(bundle / "experiment.json", document)
+        if verification_phase["status"] != "complete":
+            document["status"] = "control_verification_failed"
+            document["completed_utc"] = _utc_now()
+            _write_json(bundle / "experiment.json", document)
+            return document
     if not controls_passed:
-        document["status"] = "stopped_control_failure"
+        if finalizer is not None:
+            document["status"] = "running_final_analysis"
+            _write_json(bundle / "experiment.json", document)
+            final_phase = _final_evaluation_phase(bundle, finalizer, False)
+            document["phases"]["final_analysis"] = final_phase
+            document["status"] = (
+                "stopped_control_failure"
+                if final_phase["status"] == "complete"
+                else "final_analysis_failed"
+            )
+        else:
+            document["status"] = "stopped_control_failure"
         document["completed_utc"] = _utc_now()
         _write_json(bundle / "experiment.json", document)
+        if verifier is not None and finalizer is not None:
+            try:
+                document["independent_verification"] = verify_bundle(
+                    FROZEN_CONFIG,
+                    bundle,
+                    bundle / "independent-verification.json",
+                )
+            except Exception as error:
+                document["independent_verification_error"] = (
+                    f"{type(error).__name__}: {error}"
+                )
         return document
 
     document["status"] = "running_protected_collection"
@@ -492,13 +681,36 @@ def run_experiment(
         runner,
     )
     document["phases"]["protected_collection"] = protected_phase
-    document["status"] = (
-        "protected_collection_collected_pending_evaluation"
-        if protected_phase["status"] == "complete"
-        else "protected_collection_failed"
-    )
+    if protected_phase["status"] != "complete":
+        document["status"] = "protected_collection_failed"
+    elif finalizer is None:
+        document["status"] = "protected_collection_collected_pending_evaluation"
+    else:
+        document["status"] = "running_final_analysis"
+        _write_json(bundle / "experiment.json", document)
+        final_phase = _final_evaluation_phase(bundle, finalizer, True)
+        document["phases"]["final_analysis"] = final_phase
+        document["status"] = (
+            "final_evaluation_complete_pending_verification"
+            if final_phase["status"] == "complete"
+            else "final_analysis_failed"
+        )
     document["completed_utc"] = _utc_now()
     _write_json(bundle / "experiment.json", document)
+    if (
+        document["status"] == "final_evaluation_complete_pending_verification"
+        and verifier is not None
+    ):
+        try:
+            document["independent_verification"] = verify_bundle(
+                FROZEN_CONFIG,
+                bundle,
+                bundle / "independent-verification.json",
+            )
+        except Exception as error:
+            document["independent_verification_error"] = (
+                f"{type(error).__name__}: {error}"
+            )
     return document
 
 
@@ -523,14 +735,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "bundle_root": str(arguments.new_bundle_root.resolve()),
                 "status": result["status"],
                 "positive_controls_passed": result.get("positive_controls_passed"),
+                "independent_verification": (
+                    result.get("independent_verification", {}).get("status")
+                    if isinstance(result.get("independent_verification"), Mapping)
+                    else None
+                ),
+                "verification_error": result.get("independent_verification_error"),
             },
             sort_keys=True,
         )
     )
-    return 0 if result["status"] in {
-        "stopped_control_failure",
-        "protected_collection_collected_pending_evaluation",
-    } else 1
+    verified = isinstance(result.get("independent_verification"), Mapping) and result[
+        "independent_verification"
+    ].get("status") == "verified"
+    return 0 if verified else 1
 
 
 if __name__ == "__main__":

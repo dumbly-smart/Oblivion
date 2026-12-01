@@ -22,6 +22,10 @@ class SocketInvocationCollectionRunnerTests(unittest.TestCase):
         self.config.write_text(json.dumps(FROZEN_CONFIG), encoding="utf-8")
         self.binary = self.root / "oblivion-harness"
         self.binary.write_bytes(b"test harness executable fingerprint\n")
+        self.retain_provenance_impl = collector._retain_provenance
+        self.snapshot_patch = patch.object(collector, "_retain_provenance")
+        self.snapshot_patch.start()
+        self.addCleanup(self.snapshot_patch.stop)
         self.provenance_patch = patch.object(
             collector,
             "_capture_provenance",
@@ -191,6 +195,121 @@ class SocketInvocationCollectionRunnerTests(unittest.TestCase):
         self.assertEqual(result["phases"]["protected_collection"]["exit_code"], 0)
         self.assertTrue((self.root / "passing-bundle" / "control-raw-manifest.json").is_file())
         self.assertTrue((self.root / "passing-bundle" / "protected-raw-manifest.json").is_file())
+
+    def test_explicit_final_analyzer_completes_a_gated_passing_run(self):
+        calls = []
+
+        def run_command(command, **kwargs):
+            calls.append(command[-1])
+            modes = ("A", "B") if command[-1] == "A,B" else tuple("CDEFG")
+            self.write_collection(Path(command[3]), modes)
+            return subprocess.CompletedProcess(command, 0, "phase collected", "")
+
+        def final_analyzer(config, control_path, protected_path, output):
+            self.assertEqual(config, FROZEN_CONFIG)
+            self.assertTrue((control_path / "A").is_dir())
+            self.assertTrue((protected_path / "G").is_dir())
+            report = self.report(True)
+            report.update(
+                phase="final",
+                mode_selection=list("ABCDEFG"),
+                protected_scoring="performed",
+                metrics_by_mode={
+                    mode: report["metrics_by_mode"]["A"]
+                    for mode in "ABCDEFG"
+                },
+            )
+            output.mkdir()
+            collector._write_json(output / "report.json", report)
+            return report
+
+        result = collector.run_experiment(
+            self.config,
+            self.binary,
+            self.root / "finalized-bundle",
+            command_runner=run_command,
+            control_analyzer=lambda *args: self.report(True),
+            final_analyzer=final_analyzer,
+        )
+
+        self.assertEqual(calls, ["A,B", "C,D,E,F,G"])
+        self.assertEqual(
+            result["status"], "final_evaluation_complete_pending_verification"
+        )
+        self.assertEqual(result["phases"]["final_analysis"]["status"], "complete")
+        self.assertTrue(
+            (self.root / "finalized-bundle" / "final-analysis" / "report.json").is_file()
+        )
+
+    def test_independent_control_verifier_runs_before_protected_collection(self):
+        calls = []
+        verified_receipts = []
+
+        def run_command(command, **kwargs):
+            calls.append(command[-1])
+            modes = ("A", "B") if command[-1] == "A,B" else tuple("CDEFG")
+            if command[-1] == "A,B":
+                self.write_collection(Path(command[3]), modes)
+            else:
+                self.assertTrue(verified_receipts)
+                progress = json.loads(
+                    (Path(command[3]).parent / "experiment.json").read_text(
+                        encoding="utf-8"
+                    )
+                )
+                self.assertEqual(
+                    progress["phases"]["control_verification"]["status"], "complete"
+                )
+                self.write_collection(Path(command[3]), modes)
+            return subprocess.CompletedProcess(command, 0, "phase collected", "")
+
+        def verify_controls(config, bundle, receipt):
+            self.assertEqual(config, FROZEN_CONFIG)
+            self.assertEqual(calls, ["A,B"])
+            self.assertFalse((bundle / "protected-raw").exists())
+            receipt.write_text('{"status":"verified"}\n', encoding="utf-8")
+            verified_receipts.append(receipt)
+            return {"status": "verified", "positive_controls_passed": True}
+
+        result = collector.run_experiment(
+            self.config,
+            self.binary,
+            self.root / "independently-gated-bundle",
+            command_runner=run_command,
+            control_analyzer=lambda *args: self.report(True),
+            control_verifier=verify_controls,
+        )
+
+        self.assertEqual(calls, ["A,B", "C,D,E,F,G"])
+        self.assertEqual(
+            result["status"], "protected_collection_collected_pending_evaluation"
+        )
+
+    def test_independent_control_verifier_failure_stops_before_targets(self):
+        calls = []
+
+        def run_command(command, **kwargs):
+            calls.append(command[-1])
+            self.write_collection(Path(command[3]), ("A", "B"))
+            return subprocess.CompletedProcess(command, 0, "controls", "")
+
+        def reject_controls(*args):
+            raise StudyError("independent replay disagrees")
+
+        result = collector.run_experiment(
+            self.config,
+            self.binary,
+            self.root / "verifier-failure-bundle",
+            command_runner=run_command,
+            control_analyzer=lambda *args: self.report(True),
+            control_verifier=reject_controls,
+        )
+
+        self.assertEqual(calls, ["A,B"])
+        self.assertEqual(result["status"], "control_verification_failed")
+        self.assertFalse(
+            (self.root / "verifier-failure-bundle" / "protected-raw").exists()
+        )
 
     def test_failed_control_process_retains_partial_raw_files_and_stops(self):
         calls = []
@@ -362,6 +481,34 @@ class SocketInvocationCollectionRunnerTests(unittest.TestCase):
             with self.assertRaises(StudyError):
                 collector.run_experiment(self.config, self.binary, bundle)
         self.assertFalse(bundle.exists())
+
+    def test_provenance_snapshot_retains_and_hashes_source_and_binary_bytes(self):
+        source_root = self.root / "source-root"
+        source = source_root / "research" / "fixture.py"
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b"exact source fixture\n")
+        binary = self.root / "binary"
+        binary.write_bytes(b"exact executable fixture\n")
+        bundle = self.root / "snapshot-bundle"
+        bundle.mkdir()
+        provenance = {
+            "source_hashes": {"research/fixture.py": collector.sha256_file(source)},
+            "binary_sha256": collector.sha256_file(binary),
+        }
+
+        with patch.object(collector, "REPO_ROOT", source_root):
+            self.retain_provenance_impl(bundle, binary, provenance)
+
+        retained_source = bundle / "provenance/source/research/fixture.py"
+        retained_binary = bundle / "provenance/oblivion-harness"
+        self.assertEqual(retained_source.read_bytes(), source.read_bytes())
+        self.assertEqual(retained_binary.read_bytes(), binary.read_bytes())
+        self.assertEqual(
+            provenance["source_snapshot_directory"], "provenance/source"
+        )
+        self.assertEqual(
+            provenance["bundle_harness_binary"], "provenance/oblivion-harness"
+        )
 
 
 if __name__ == "__main__":
