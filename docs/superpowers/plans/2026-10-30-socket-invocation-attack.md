@@ -132,14 +132,14 @@
 - Modify: `docs/IMPLEMENTATION_STATUS.md`
 - Modify: `PROGRESS.md`
 
-- [x] **Step 1: Link the frozen preregistration from `REPORTS.md`; after collection, write only the measured outcome, class counts, gate decision, and exact limitations.** The preregistration and config are linked; the measured result remains pending collection.
+- [x] **Step 1: Link the frozen preregistration from `REPORTS.md`; after collection, write only the measured outcome, class counts, gate decision, and exact limitations.** The preregistration and machine config are linked to the control-only result and its limits.
 - [x] **Step 2: Build the release harness and run focused Rust and Python tests.** The full validator built all workspace bins/examples; the focused socket verifier/collector suite passed.
 - [x] **Step 3: Commit and push the preregistration, design, plan, and machine config before invoking the runner.** These frozen inputs were committed before this collection attempt.
-- [ ] **Step 4: Run the 30-trial A/B control phase into a new output directory and independently verify it.**
-- [ ] **Step 5: If either control fails, stop protected collection, publish a control-only result, and record C–G as not collected. If both pass, run C–G into a separate fresh directory, analyze, and independently verify.**
-- [ ] **Step 6: Update reports and progress with measured results only; preserve all raw bundles and failed gates.**
+- [x] **Step 4: Run the 30-trial A/B control phase into a new output directory and independently verify it.** A corrected clean run was independently replayed; the first verifier-contract failure is preserved and excluded.
+- [x] **Step 5: If either control fails, stop protected collection, publish a control-only result, and record C–G as not collected. If both pass, run C–G into a separate fresh directory, analyze, and independently verify.** B failed the 0.70 mean-AUC threshold, so C–G were not collected.
+- [x] **Step 6: Update reports and progress with measured results only; preserve all raw bundles and failed gates.**
 - [x] **Step 7: Run `cargo fmt --all --check`, strict workspace Clippy, serial workspace tests, focused Python tests, and the full Python suite. Record commands, exits, and skips.** `scripts/validate.py target/validation-socket-verifier-hardening-20261201` exited 0; all 10 recorded commands exited 0, the Python suite ran 314 tests with status `OK`, and the million-operation ORAM test passed separately.
-- [ ] **Step 8: Commit and push the report/results separately from implementation; inspect GitHub Actions for each pushed SHA.**
+- [x] **Step 8: Commit and push the report/results separately from implementation; inspect GitHub Actions for each pushed SHA.** Data bundle `d3ef2db06` is pushed; its matching workflow query returned no run. The report and status update are being pushed separately.
 
 ## Self-review
 

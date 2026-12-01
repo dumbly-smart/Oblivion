@@ -2048,9 +2048,28 @@ million-operation Path ORAM test (one passed). The before/after source digest
 matched. `gh run list --commit adc0146f4` returned no hosted workflow runs at
 the time checked.
 
-Code and tests were pushed in commit `adc0146f4`. The preregistered loopback
-socket study has not been collected: there are no empirical socket scores to
-report. The next action is a fresh 30-trial run from a clean source tree; the
-runner will collect C–G only if its independently checked A/B controls pass.
-This socket observer remains local application-boundary evidence, not packet
-capture or remote-network timing evidence.
+The initial collection on `c576864d5` was excluded because the independent
+verifier rejected the harness's additional observer/metrics files; its raw
+bundle, manifest, and rejected receipt are retained. The corrected verifier
+and complete test suite are in pushed commit `54ad771ba`. A clean rerun on that
+revision was independently verified: A scored AUC 1.000000 [1.000000, 1.000000]
+and B scored 0.566146 [0.516667, 0.616146]. B's lower interval endpoint is
+above 0.50, but its mean missed 0.70. The collector stopped with
+`control_gate_failed`, produced 960 control predictions, and collected no C–G
+data. The final report and full raw bundles are retained in
+`experiments/results/socket-invocation-attack-20261201-control-only/`. This is
+local worker-side loopback application-boundary evidence, not packet capture
+or remote-network timing evidence. It provides no defense comparison.
+
+The first live capture also revealed that the harness writes root
+`metrics.jsonl` plus five files per session. The verifier's file allowlist now
+matches that complete contract, hashes every retained file, and still
+reconstructs model features exclusively from `socket-observer.jsonl` plus the
+private evaluation schedule. Regression tests confirm auxiliary traces do not
+affect predictions and missing trace files are rejected. The corrected
+verifier/collector focused suite passed 26 tests. The complete validator
+`.venv/bin/python scripts/validate.py target/validation-socket-artifact-layout-20261201`
+exited 0 with all ten commands passing, including 316 Python tests and the
+million-operation ORAM test. The CLI verifier independently replayed the
+permanent bundle and exited 0. The result data commit is `d3ef2db06`; no
+matching hosted Actions run was listed.

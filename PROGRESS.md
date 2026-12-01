@@ -1,14 +1,15 @@
 # Project progress snapshot
 
-**Updated:** 2026-12-01. Current continuation is on
-`codex/oblivion-research-platform` at `adc0146f4`. The socket study now has an
-independent raw-bundle verifier and a runner gate that verifies A/B before it
-can collect C–G. The focused verifier/collector suite passed 24 tests. The
-complete source validator passed all 10 commands: workspace formatting,
-warning-denied Clippy, serial tests and release build; the separate ORAM
-reference checks; 314 Python tests; and the million-operation ORAM stress
-test. No socket-boundary data or attack score has been collected. The next
-step is the frozen 30-trial loopback study in a fresh output directory.
+**Updated:** 2026-12-01. The socket study was independently verified as a
+control-only stop on source commit `54ad771ba`. Across 30 trials, plaintext A
+scored AUC 1.000000 [1.000000, 1.000000]; encrypt-only B scored 0.566146
+[0.516667, 0.616146]. B's interval lower endpoint is above chance, but its
+mean missed the frozen 0.70 positive-control threshold. The runner therefore
+withheld C–G. The first capture was excluded after a verifier artifact-layout
+bug; both attempts and the exclusion are retained. The complete source
+validator for the fix passed all 10 commands, including 316 Python tests and
+the million-operation ORAM stress test. Continue with other feasible roadmap
+items; do not weaken this study's preregistered gate.
 
 Historical status follows. Rust runtime source at the selected-scope gate was
 `24ded25d` on
@@ -212,8 +213,10 @@ externally visible request/response boundary under a frozen protocol.
    reconstructs raw features, session splits, models, trial metrics and
    bootstrap intervals, verifies the control receipt before target collection,
    and checks control-only stop-rule compliance. It passed focused adversarial
-   tests and the full source validator. No preregistered socket observations
-   have been collected; run the frozen study next and retain its raw bundle.
+   tests and the full source validator. The accepted loopback study completed
+   with A passing and B below the preregistered mean-AUC threshold; C–G were
+   correctly withheld. See the control-only report. This result does not
+   generalize to packet-capture or remote-network timing.
 3. Continue the remaining work in [docs/NEXT_STEPS.md](docs/NEXT_STEPS.md),
    preserving the threat model and reporting data- or hardware-dependent
    extensions as unimplemented where appropriate.

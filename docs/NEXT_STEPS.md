@@ -10,23 +10,21 @@ results are independently verified and remain bounded empirical evidence;
 they do not establish ORAM indistinguishability, remote network privacy, or
 TEE protection.
 
-The socket-boundary independent verifier and controls-first runner integration
-are implemented and pushed in `adc0146f4`. It independently reconstructs
-features from bounded raw traces, replays session-split model fits and
-trial-level statistics, checks the A/B gate receipt before target collection,
-and validates either a control-only stop or a complete A–G bundle. It also
-rejects symlinked provenance roots and preserves verification receipts without
-overwriting prior evidence. The verifier and runner passed 24 focused tests;
-the full source validator passed all ten commands, including 314 Python tests
-and the million-operation ORAM tier. No socket-boundary study data or score
-exists yet.
+The socket-boundary verifier and controls-first runner are implemented and
+validated. The accepted 30-trial run passed plaintext A at AUC 1.000000 but
+failed the encrypt-only B mean-AUC threshold at 0.566146 [0.516667, 0.616146].
+The lower endpoint exceeds 0.50, but the preregistered gate also requires mean
+AUC ≥ 0.70. Therefore the runner stopped before C–G; no protected-mode scores
+exist. The [control-only report](SOCKET_INVOCATION_ATTACK_20261201.md),
+[raw bundle](../experiments/results/socket-invocation-attack-20261201-control-only/),
+and independent receipt are retained. An earlier run was excluded because
+the verifier's first file-layout contract rejected legitimate harness
+artifacts; its raw bundle and rejection receipt are retained separately.
 
-Next, run the already-frozen 30-trial socket study from a clean source tree into
-a new result directory. The runner must independently verify the A/B control
-phase before it can collect C–G. If either positive control fails, preserve and
-report that control-only stop without target scores. If both pass, collect the
-protected modes and retain the final replay receipt. This observer remains a
-local loopback socket boundary, not packet capture or remote-network evidence.
+This observer measures worker-side loopback TCP application events, not packet
+capture or remote-network arrival times. Continue with the remaining feasible
+work in the roadmap; the documented candidate is host-independent writer
+fencing before supporting multiple remote checkpoint writers.
 
 ## Current focus (updated 2026-10-30)
 
@@ -100,12 +98,10 @@ decisions. Failed or timed-out phases keep their partial files and metadata.
 A successful protected collection triggers final evaluation and independent
 bundle replay; the CLI reports success only when it writes a verified receipt.
 
-**Next:** execute the preregistered 30-trial socket run after the verifier
-implementation and status record are pushed. The runner writes the A/B raw
-bundle first and requires its independent receipt before C–G can begin. Keep
-earlier in-process studies separate and do not treat absent protected scores
-as privacy evidence. Hardware-backed execution remains unimplemented; no
-local timing result is a security proof.
+**Outcome:** the verifier checked the A/B control-only run and its stop rule.
+The B mean-AUC gate failed, so C–G were not collected. Preserve the failed
+first verifier attempt as excluded evidence; do not change the frozen model or
+threshold to obtain target scores. Continue with other roadmap items.
 
 ## Immediate continuation (updated 2026-10-30)
 

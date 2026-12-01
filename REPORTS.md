@@ -1,6 +1,6 @@
 # Reports and evidence index
 
-Updated 2026-10-30. This index points to technical reports and retained outputs. Read [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md) for the current command catalog and [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) for chronology and source-validation status. Each report defines its own workload, attacker view, executable/source identity, and limits. A result is not automatically evidence about current source or a different threat model.
+Updated 2026-12-01. This index points to technical reports and retained outputs. Read [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md) for the current command catalog and [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) for chronology and source-validation status. Each report defines its own workload, attacker view, executable/source identity, and limits. A result is not automatically evidence about current source or a different threat model.
 
 ## Project status, design, and assumptions
 
@@ -45,7 +45,7 @@ Updated 2026-10-30. This index points to technical reports and retained outputs.
 | Fault campaign and correctness scheduling | [Fault campaign](docs/FAULT_CAMPAIGN.md), [test scheduling](docs/PIPELINE_TEST_SCHEDULING.md) |
 | Invocation-boundary function identity from frame sizes and timing | [Preregistration](docs/INVOCATION_BOUNDARY_ATTACK_PREREG_20261030.md), [control-gate result](docs/INVOCATION_BOUNDARY_ATTACK_20261030.md), [raw bundle and independent receipt](experiments/results/invocation-boundary-attack-20261030/) |
 | Session-normalized invocation context | [Preregistration](docs/INVOCATION_CONTEXT_ATTACK_PREREG_20261030.md), [fresh-data control-gate result](docs/INVOCATION_CONTEXT_ATTACK_20261030.md), [raw bundle, A/B-only analysis, and independent replay receipt](experiments/results/invocation-context-attack-20261030/) |
-| Loopback TCP invocation-boundary study (preregistered; collection pending) | [Frozen protocol](docs/SOCKET_INVOCATION_ATTACK_PREREG_20261030.md), [machine configuration](experiments/configs/socket-invocation-attack-20261030.json), [independent verifier](research/analysis/verify_socket_invocation_bundle.py); no study scores exist yet |
+| Loopback TCP invocation-boundary study (positive-control stop) | [Frozen protocol](docs/SOCKET_INVOCATION_ATTACK_PREREG_20261030.md), [control-only result](docs/SOCKET_INVOCATION_ATTACK_20261201.md), [raw accepted and excluded bundles, manifests, and receipts](experiments/results/socket-invocation-attack-20261201-control-only/), [independent verifier](research/analysis/verify_socket_invocation_bundle.py) |
 
 ## ORAM timing replication series
 
