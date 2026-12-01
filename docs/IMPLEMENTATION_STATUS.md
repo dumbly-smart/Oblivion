@@ -2021,3 +2021,36 @@ tests cover control failure, report inconsistency, subprocess error/timeout,
 partial retention, fresh-output refusal, mode order, and metadata. The combined
 focused socket/context suite passed 28 tests. No preregistered collection has
 run.
+
+## 2026-12-01 socket-study independent verifier
+
+Added `research.analysis.verify_socket_invocation_bundle` and connected it to
+the controls-first collector. The verifier independently parses bounded raw
+JSON/JSONL, checks the exact per-file manifests and retained source/config/
+harness hashes, rebuilds the six observer features from frame lengths and
+timestamps, fits the frozen model using whole sessions 0–1 for training and
+2–3 for testing, and recomputes trial metrics and bootstrap intervals. It
+compares those replayed outputs with saved reports only after reconstruction;
+private truth stays in its own artifact. It verifies both complete A–G bundles
+and a valid control-only stop, and creates non-overwriting verification
+receipts. The collector now requires an independent A/B receipt before it
+starts C–G. Failed A/B controls remain terminal and produce no protected
+scores. The verifier rejects a symlinked provenance root; the added regression
+test exercises that check.
+
+The focused verifier and collector modules passed 24 tests. The complete
+validator command
+`.venv/bin/python scripts/validate.py target/validation-socket-verifier-hardening-20261201`
+exited 0; all ten recorded commands exited 0. These covered workspace format,
+warning-denied Clippy, serial tests, release build, all four separate ORAM
+reference checks, the full Python suite (314 tests, `OK`), and the ignored
+million-operation Path ORAM test (one passed). The before/after source digest
+matched. `gh run list --commit adc0146f4` returned no hosted workflow runs at
+the time checked.
+
+Code and tests were pushed in commit `adc0146f4`. The preregistered loopback
+socket study has not been collected: there are no empirical socket scores to
+report. The next action is a fresh 30-trial run from a clean source tree; the
+runner will collect C–G only if its independently checked A/B controls pass.
+This socket observer remains local application-boundary evidence, not packet
+capture or remote-network timing evidence.

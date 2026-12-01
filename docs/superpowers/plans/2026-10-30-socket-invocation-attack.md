@@ -117,11 +117,11 @@
 - Add `verify_bundle(config, bundle_root, receipt_path) -> dict` that independently recomputes manifests, features, session splits, predictions, trial metrics, confidence intervals, and stop-rule compliance.
 
 - [x] **Prerequisite: Implement final evaluator** that recomputes A/B controls, never opens C–G after a failed gate, validates paired private schedules, and writes predictions separately from private labels. Synthetic final-analysis tests pass; no study has been collected.
-- [ ] **Step 1: Write verifier tests** for raw hash changes, truth/feature contamination, target data after a failed gate, missing target modes after a passing gate, and replayed A/B/C–G predictions.
-- [ ] **Step 2: Run focused verifier tests and confirm each rejection is exercised.**
-- [ ] **Step 3: Implement independent reconstruction from immutable raw collections; never consume saved predictions as model inputs.**
-- [ ] **Step 4: Verify control-only bundles contain no protected collection or scores, and passing bundles contain exactly C–G after the controls.**
-- [ ] **Step 5: Run focused tests** and commit as `feat: independently verify socket attack bundles`.
+- [x] **Step 1: Write verifier tests** for raw hash changes, truth/feature contamination, target data after a failed gate, missing target modes after a passing gate, and replayed A/B/C–G predictions. Additional checks cover receipt preservation, body-byte exclusion, paired schedules, provenance hashes, and symlink rejection.
+- [x] **Step 2: Run focused verifier tests and confirm each rejection is exercised.** The verifier/collector suite passed 24 tests.
+- [x] **Step 3: Implement independent reconstruction from immutable raw collections; never consume saved predictions as model inputs.**
+- [x] **Step 4: Verify control-only bundles contain no protected collection or scores, and passing bundles contain exactly C–G after the controls.** The phased runner obtains an independent A/B receipt before target collection.
+- [x] **Step 5: Run focused tests** and commit as `feat: independently verify socket attack bundles` (`adc0146f4`, pushed).
 
 ### Task 6: Report, index, and full verification
 
@@ -132,13 +132,13 @@
 - Modify: `docs/IMPLEMENTATION_STATUS.md`
 - Modify: `PROGRESS.md`
 
-- [ ] **Step 1: Link the frozen preregistration from `REPORTS.md`; after collection, write only the measured outcome, class counts, gate decision, and exact limitations.**
-- [ ] **Step 2: Build the release harness and run focused Rust and Python tests.**
-- [ ] **Step 3: Commit and push the preregistration, design, plan, and machine config before invoking the runner.**
+- [x] **Step 1: Link the frozen preregistration from `REPORTS.md`; after collection, write only the measured outcome, class counts, gate decision, and exact limitations.** The preregistration and config are linked; the measured result remains pending collection.
+- [x] **Step 2: Build the release harness and run focused Rust and Python tests.** The full validator built all workspace bins/examples; the focused socket verifier/collector suite passed.
+- [x] **Step 3: Commit and push the preregistration, design, plan, and machine config before invoking the runner.** These frozen inputs were committed before this collection attempt.
 - [ ] **Step 4: Run the 30-trial A/B control phase into a new output directory and independently verify it.**
 - [ ] **Step 5: If either control fails, stop protected collection, publish a control-only result, and record C–G as not collected. If both pass, run C–G into a separate fresh directory, analyze, and independently verify.**
 - [ ] **Step 6: Update reports and progress with measured results only; preserve all raw bundles and failed gates.**
-- [ ] **Step 7: Run `cargo fmt --all --check`, strict workspace Clippy, serial workspace tests, focused Python tests, and the full Python suite. Record commands, exits, and skips.**
+- [x] **Step 7: Run `cargo fmt --all --check`, strict workspace Clippy, serial workspace tests, focused Python tests, and the full Python suite. Record commands, exits, and skips.** `scripts/validate.py target/validation-socket-verifier-hardening-20261201` exited 0; all 10 recorded commands exited 0, the Python suite ran 314 tests with status `OK`, and the million-operation ORAM test passed separately.
 - [ ] **Step 8: Commit and push the report/results separately from implementation; inspect GitHub Actions for each pushed SHA.**
 
 ## Self-review

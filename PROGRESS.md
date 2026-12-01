@@ -1,13 +1,14 @@
 # Project progress snapshot
 
 **Updated:** 2026-12-01. Current continuation is on
-`codex/oblivion-research-platform` at `39e3d39e5`, with the socket-boundary
-final evaluator in progress. It now pairs private schedules across A/B and
-C–G, and it scores C–G only after the recomputed A/B gates pass. The focused
-socket attack test module passes 18 tests, including synthetic gate failure,
-gate success, malformed protected input after failure, and schedule mismatch
-checks. No socket-boundary study data has been collected. The independent
-bundle verifier remains the next prerequisite before any full collection.
+`codex/oblivion-research-platform` at `adc0146f4`. The socket study now has an
+independent raw-bundle verifier and a runner gate that verifies A/B before it
+can collect C–G. The focused verifier/collector suite passed 24 tests. The
+complete source validator passed all 10 commands: workspace formatting,
+warning-denied Clippy, serial tests and release build; the separate ORAM
+reference checks; 314 Python tests; and the million-operation ORAM stress
+test. No socket-boundary data or attack score has been collected. The next
+step is the frozen 30-trial loopback study in a fresh output directory.
 
 Historical status follows. Rust runtime source at the selected-scope gate was
 `24ded25d` on
@@ -207,8 +208,12 @@ externally visible request/response boundary under a frozen protocol.
    retains partial failures, hashes source/binary/config/raw files, requires a
    clean source worktree, and refuses target collection unless both gates are
    validated. Synthetic orchestration
-   tests verify the failed-gate stop. Next implement the independent bundle
-   verifier. No preregistered study observations have been collected.
+   tests verify the failed-gate stop. The independent bundle verifier
+   reconstructs raw features, session splits, models, trial metrics and
+   bootstrap intervals, verifies the control receipt before target collection,
+   and checks control-only stop-rule compliance. It passed focused adversarial
+   tests and the full source validator. No preregistered socket observations
+   have been collected; run the frozen study next and retain its raw bundle.
 3. Continue the remaining work in [docs/NEXT_STEPS.md](docs/NEXT_STEPS.md),
    preserving the threat model and reporting data- or hardware-dependent
    extensions as unimplemented where appropriate.

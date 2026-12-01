@@ -10,16 +10,23 @@ results are independently verified and remain bounded empirical evidence;
 they do not establish ORAM indistinguishability, remote network privacy, or
 TEE protection.
 
-The next unfinished socket-boundary milestone is the independent verifier.
-The final evaluator now recomputes controls before it will inspect C–G,
-requires exact A/B and C–G collection selections, checks paired private
-schedules, and emits separate attacker predictions and private labels. Its
-focused synthetic test module passes 18 tests. No socket study was collected.
-Implement a verifier that independently reconstructs raw manifests, features,
-session splits, predictions, trial metrics, bootstrap intervals, and stop-rule
-compliance. It must not use saved predictions as model inputs. Only after the
-verifier is complete and checked should the phased runner be extended to
-produce a final evaluation and a new, gated study bundle.
+The socket-boundary independent verifier and controls-first runner integration
+are implemented and pushed in `adc0146f4`. It independently reconstructs
+features from bounded raw traces, replays session-split model fits and
+trial-level statistics, checks the A/B gate receipt before target collection,
+and validates either a control-only stop or a complete A–G bundle. It also
+rejects symlinked provenance roots and preserves verification receipts without
+overwriting prior evidence. The verifier and runner passed 24 focused tests;
+the full source validator passed all ten commands, including 314 Python tests
+and the million-operation ORAM tier. No socket-boundary study data or score
+exists yet.
+
+Next, run the already-frozen 30-trial socket study from a clean source tree into
+a new result directory. The runner must independently verify the A/B control
+phase before it can collect C–G. If either positive control fails, preserve and
+report that control-only stop without target scores. If both pass, collect the
+protected modes and retain the final replay receipt. This observer remains a
+local loopback socket boundary, not packet capture or remote-network evidence.
 
 ## Current focus (updated 2026-10-30)
 
@@ -88,17 +95,17 @@ The phased runner is implemented as
 `research.analysis.collect_socket_invocation_attack`. It creates a new bundle,
 captures A/B first, records source/binary/config/environment provenance and
 raw hashes, requires the recorded source tree to be clean, and invokes C–G only
-after validating both reported metrics and gate decisions. Failed or timed-out
-phases keep their partial files and metadata. A successful protected
-collection is marked pending evaluation; the runner does not claim the
-experiment is fully evaluated.
+after the independent control receipt verifies both reported metrics and gate
+decisions. Failed or timed-out phases keep their partial files and metadata.
+A successful protected collection triggers final evaluation and independent
+bundle replay; the CLI reports success only when it writes a verified receipt.
 
-**Next:** finish the independent socket bundle verifier, add adversarial
-tamper tests, and wire its receipt into the phased runner. Do not collect the
-30-trial socket study until that verifier is ready. Only if both actual
-controls pass may C–G be collected. Keep earlier in-process studies separate
-and do not treat absent protected scores as privacy evidence. Hardware-backed
-execution remains unimplemented; no local timing result is a security proof.
+**Next:** execute the preregistered 30-trial socket run after the verifier
+implementation and status record are pushed. The runner writes the A/B raw
+bundle first and requires its independent receipt before C–G can begin. Keep
+earlier in-process studies separate and do not treat absent protected scores
+as privacy evidence. Hardware-backed execution remains unimplemented; no
+local timing result is a security proof.
 
 ## Immediate continuation (updated 2026-10-30)
 
