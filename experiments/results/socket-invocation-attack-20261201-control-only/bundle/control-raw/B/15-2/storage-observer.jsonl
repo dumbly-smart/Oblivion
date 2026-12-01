@@ -1,0 +1,8 @@
+{"bucket":0,"bytes":92,"direction":"read","elapsed_ns":15096246,"sequence":0,"version":1}
+{"bucket":0,"bytes":92,"direction":"write","elapsed_ns":15103292,"sequence":0,"version":1}
+{"bucket":0,"bytes":92,"direction":"read","elapsed_ns":240823856,"sequence":3,"version":1}
+{"bucket":0,"bytes":92,"direction":"write","elapsed_ns":240830388,"sequence":3,"version":1}
+{"bucket":0,"bytes":92,"direction":"read","elapsed_ns":330825569,"sequence":4,"version":1}
+{"bucket":0,"bytes":92,"direction":"write","elapsed_ns":330834217,"sequence":4,"version":1}
+{"bucket":0,"bytes":92,"direction":"read","elapsed_ns":594077463,"sequence":7,"version":1}
+{"bucket":0,"bytes":92,"direction":"write","elapsed_ns":594084037,"sequence":7,"version":1}

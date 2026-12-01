@@ -1,0 +1,12 @@
+{
+  "bundle_status": "control_verification_failed",
+  "control_analysis_status": "complete",
+  "control_collection_status": "complete",
+  "disposition": "excluded_verifier_contract_mismatch",
+  "protected_collection_created": false,
+  "raw_manifest_sha256": "2cf82d5b181f167f5d07c899c2f531348ebf7677a0872c3d88fe2496c9b3e775",
+  "rejected_receipt_sha256": "37dbfaa7aecefc5c6cc4201428a81e0818819b3eb9b4c12d5ef3583066d3aaf3",
+  "schema_version": 1,
+  "source_commit": "c576864d5f01628735c24ad1c0fd941d280db9ef",
+  "verification_error": "BundleVerificationError: control collection has unexpected top-level entries"
+}
