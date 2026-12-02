@@ -1,0 +1,21 @@
+{
+  "binary_sha256": "a23157bb4eae72bb5e40246c8d1a695ea9124bd195787972932a09be1ab93406",
+  "bundle_root": "/home/xtrmn8/oblivion/.worktrees/remote-invocation-anchor/target/socket-invocation-attack-20261201-run02",
+  "config_sha256": "71c98542f3bdd6d07a4dfcc3c3578427f199505bd4e96e5c87a0226b3c328192",
+  "control_file_count": 1203,
+  "control_manifest_sha256": "575d6f35bc216d4f9402acb7388fc0a2005796e520719e8df2d0380f6daf0f6a",
+  "control_report_sha256": "11ea06fe2c3779ffdb0c64844ce4fa6e8416fbaa8526557c2bf81f018fd823c8",
+  "mean_roc_auc_by_mode": {
+    "A": 1.0,
+    "B": 0.5661458333333333
+  },
+  "outcome": "controls_failed",
+  "positive_controls_passed": false,
+  "source_commit": "54ad771baf03cd1a4690d0b9bcdf152eaf8cc886",
+  "source_hash_count": 100,
+  "started_utc": "2026-12-01T15:42:09.984894Z",
+  "status": "verified",
+  "verified_utc": "2026-12-01T15:42:11.211395Z",
+  "verifier_sha256": "a536a9e6a6c493c0e52b9fbf896487ddbfe60ea9998912fcd638ae852bfcb4ae",
+  "version": 1
+}

@@ -1,0 +1,9 @@
+{
+  "bundle_root": "/home/xtrmn8/oblivion/.worktrees/remote-invocation-anchor/target/socket-invocation-attack-20261201-run01",
+  "error": "control collection has unexpected top-level entries",
+  "started_utc": "2026-12-01T14:40:15.041330Z",
+  "status": "rejected",
+  "verified_utc": "2026-12-01T14:40:15.223501Z",
+  "verifier_sha256": "aa32e102fa33630bcc5487e2cd3e7ced13b940039001d77bef1ea8042e3323b2",
+  "version": 1
+}

@@ -1,0 +1,9 @@
+{"deadline_missed":false,"driver_work_overrun_ns":0,"execution_ns":123797,"publication_lateness_ns":0,"registry_ns":256,"sequence":0,"work_ns":123755}
+{"deadline_missed":false,"driver_work_overrun_ns":0,"execution_ns":62626,"publication_lateness_ns":0,"registry_ns":889,"sequence":1,"work_ns":62589}
+{"deadline_missed":false,"driver_work_overrun_ns":0,"execution_ns":85098,"publication_lateness_ns":0,"registry_ns":618,"sequence":2,"work_ns":85060}
+{"deadline_missed":false,"driver_work_overrun_ns":0,"execution_ns":104547,"publication_lateness_ns":0,"registry_ns":427,"sequence":3,"work_ns":104510}
+{"deadline_missed":false,"driver_work_overrun_ns":0,"execution_ns":196806,"publication_lateness_ns":0,"registry_ns":1026,"sequence":4,"work_ns":196702}
+{"deadline_missed":false,"driver_work_overrun_ns":0,"execution_ns":154219,"publication_lateness_ns":0,"registry_ns":492,"sequence":5,"work_ns":154125}
+{"deadline_missed":false,"driver_work_overrun_ns":0,"execution_ns":135316,"publication_lateness_ns":0,"registry_ns":533,"sequence":6,"work_ns":135220}
+{"deadline_missed":false,"driver_work_overrun_ns":0,"execution_ns":83126,"publication_lateness_ns":0,"registry_ns":345,"sequence":7,"work_ns":83046}
+{"encrypted_storage_bytes":512,"private_stats":null}
