@@ -1,5 +1,5 @@
 use std::{
-    io::Read,
+    io::{Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     path::PathBuf,
     sync::{Arc, mpsc},
@@ -105,6 +105,22 @@ fn temp_database() -> PathBuf {
         .expect("clock")
         .as_nanos();
     std::env::temp_dir().join(format!("oblivion-anchor-tls-{stamp}.sqlite"))
+}
+
+fn read_wire_frame(stream: &mut impl Read) {
+    let mut header = [0; 4];
+    stream.read_exact(&mut header).expect("wire frame header");
+    let length = u32::from_be_bytes(header) as usize;
+    assert!((1..=512 * 1024).contains(&length));
+    let mut frame = vec![0; length];
+    stream.read_exact(&mut frame).expect("wire frame body");
+}
+
+fn write_wire_frame(stream: &mut impl Write, frame: &[u8]) {
+    stream
+        .write_all(&(frame.len() as u32).to_be_bytes())
+        .and_then(|()| stream.write_all(frame))
+        .expect("write wire response");
 }
 
 struct RunningWitness {
@@ -373,6 +389,57 @@ fn stalled_tls_peer_does_not_block_another_authenticated_anchor_client() {
 }
 
 #[test]
+fn remote_invocation_anchor_rejects_a_second_active_writer_for_the_same_slot() {
+    let database = temp_database();
+    let (server_cert, server_key, client_cert, client_key, root_cert) =
+        identity_pair("writer-lease-root");
+    let server_config =
+        mtls_server_config(vec![server_cert], server_key, root_store(root_cert.clone()))
+            .expect("server TLS config");
+    let authorization = authorization_policy_for(&client_cert, &["runtime-slot"]);
+    let client_config = mtls_client_config(root_store(root_cert), vec![client_cert], client_key)
+        .expect("client TLS config");
+    let witness = start_witness(database.clone(), server_config, authorization);
+
+    let first = TlsInvocationAnchor::new(
+        witness.address,
+        "localhost",
+        "runtime-slot",
+        client_config.clone(),
+        1024,
+    )
+    .expect("first remote writer acquires the slot");
+    assert!(matches!(
+        TlsInvocationAnchor::new(
+            witness.address,
+            "localhost",
+            "runtime-slot",
+            client_config.clone(),
+            1024,
+        ),
+        Err(oblivion_anchor::Error::WriterLeaseAlreadyActive)
+    ));
+
+    drop(first);
+    let after_release = TlsInvocationAnchor::new(
+        witness.address,
+        "localhost",
+        "runtime-slot",
+        client_config,
+        1024,
+    )
+    .expect("dropping the previous client releases its lease");
+    drop(after_release);
+    let _ = witness.shutdown.send(());
+    witness
+        .thread
+        .join()
+        .expect("witness thread")
+        .expect("witness");
+    let _ = std::fs::remove_file(database);
+}
+
+#[test]
 fn remote_invocation_anchor_commits_replays_and_recovers_the_original_receipt() {
     let root = temp_database();
     let root_dir = root.with_extension("invocation-data");
@@ -506,6 +573,7 @@ fn remote_invocation_anchor_commits_replays_and_recovers_the_original_receipt() 
         Err(oblivion_anchor::Error::Conflict)
     ));
 
+    drop(anchor);
     let _ = witness.shutdown.send(());
     witness
         .thread
@@ -557,16 +625,13 @@ fn remote_invocation_anchor_requires_an_exact_certificate_slot_grant() {
     let witness = start_witness(path.clone(), server_config, authorization);
     let client_config = mtls_client_config(root_store(root_cert), vec![client_cert], client_key)
         .expect("client TLS config");
-    let anchor = TlsInvocationAnchor::new(
+    let result = TlsInvocationAnchor::new(
         witness.address,
         "localhost",
         "runtime-slot",
         client_config,
         80,
-    )
-    .expect("invocation TLS anchor");
-    let invocation = signed_invocation(13, [0x44; 16], [0x55; 32]);
-    let result = anchor.load(&invocation);
+    );
 
     let _ = witness.shutdown.send(());
     witness
@@ -611,22 +676,25 @@ fn remote_invocation_anchor_treats_a_lost_finish_reply_as_indeterminate() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("ambiguous witness listener");
     let ambiguous_address = listener.local_addr().expect("ambiguous witness address");
     let server = thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("ambiguous client");
-        let mut stream = StreamOwned::new(
-            ServerConnection::new(server_config).expect("TLS server connection"),
-            stream,
-        );
-        let mut header = [0; 4];
-        stream
-            .read_exact(&mut header)
-            .expect("request frame header");
-        let frame_len = u32::from_be_bytes(header) as usize;
-        assert!(frame_len <= 512 * 1024);
-        let mut request = vec![0; frame_len];
-        stream
-            .read_exact(&mut request)
-            .expect("complete invocation request");
-        drop(stream);
+        for request_number in 0..3 {
+            let (tcp, _) = listener.accept().expect("ambiguous client");
+            let mut stream = StreamOwned::new(
+                ServerConnection::new(server_config.clone()).expect("TLS server connection"),
+                tcp,
+            );
+            read_wire_frame(&mut stream);
+            match request_number {
+                0 => write_wire_frame(
+                    &mut stream,
+                    br#"{"version":5,"response":{"result":"writer_lease","fencing_token":"00000000000000000001"}}"#,
+                ),
+                1 => drop(stream),
+                _ => write_wire_frame(
+                    &mut stream,
+                    br#"{"version":5,"response":{"result":"updated"}}"#,
+                ),
+            }
+        }
     });
     let ambiguous_anchor = TlsInvocationAnchor::new(
         ambiguous_address,
@@ -643,6 +711,7 @@ fn remote_invocation_anchor_treats_a_lost_finish_reply_as_indeterminate() {
         Err(error) => error,
     };
     assert!(matches!(error, oblivion_anchor::Error::CommitIndeterminate));
+    drop(ambiguous_anchor);
     server.join().expect("ambiguous witness thread");
 
     assert_eq!(
@@ -804,45 +873,25 @@ fn remote_anchor_fails_closed_when_witness_is_unavailable() {
         anchor.load(),
         Err(oblivion_anchor::Error::Socket(_))
     ));
-    let invocation = signed_invocation(12, [0x42; 16], [0x53; 32]);
-    let invocation_anchor = TlsInvocationAnchor::new(
-        address,
-        "localhost",
-        "oram-state",
-        client_config.clone(),
-        80,
-    )
-    .expect("invocation TLS anchor");
     assert!(matches!(
-        invocation_anchor.load(&invocation),
+        TlsInvocationAnchor::new(
+            address,
+            "localhost",
+            "oram-state",
+            client_config.clone(),
+            80,
+        ),
         Err(oblivion_anchor::Error::Socket(_))
     ));
-    let unavailable_record = CheckpointAnchorRecord::new("snapshot-offline", &invocation_handle(1))
-        .expect("offline invocation record");
     assert!(matches!(
-        invocation_anchor.commit(&invocation, None, unavailable_record, &[0x7a; 80]),
+        oblivion_anchor::TlsCheckpointAnchor::new(
+            address,
+            "localhost",
+            "oram-state",
+            client_config.clone(),
+        ),
         Err(oblivion_anchor::Error::Socket(_))
     ));
-    let mut checkpoint = checkpoint_client(address, "oram-state", client_config.clone());
-    assert!(matches!(
-        checkpoint.load(),
-        Err(oblivion_store::Error::Backend(_))
-    ));
-    let snapshot = temp_database().with_extension("offline-snapshot");
-    let mut store = PathOram::new(
-        Config::new(2, 16).expect("ORAM config"),
-        MemoryBackend::default(),
-    )
-    .expect("ORAM");
-    let trusted = store.checkpoint(&snapshot).expect("valid checkpoint");
-    let secret = trusted.to_secret_bytes();
-    let record = oblivion_store::CheckpointAnchorRecord::new("snapshot-offline", secret.as_ref())
-        .expect("valid anchor record");
-    assert!(matches!(
-        checkpoint.compare_and_swap(None, record),
-        Err(oblivion_store::Error::Backend(_))
-    ));
-    let _ = std::fs::remove_file(snapshot);
     let mut catalog =
         TlsRegistryCatalogAnchor::new(address, "localhost", "registry", client_config)
             .expect("catalog TLS anchor");
@@ -974,6 +1023,7 @@ fn remote_checkpoint_anchor_recovers_oram_and_rejects_stale_writer_after_restart
         Some(("snapshot-one".to_owned(), 1))
     );
 
+    drop(anchor);
     let _ = witness.shutdown.send(());
     witness
         .thread

@@ -1271,6 +1271,9 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
         1,
         "replay must not advance the remote checkpoint"
     );
+    // TlsInvocationAnchor is a writer-capable adapter, so this inspection
+    // client owns the slot lease until it is dropped.
+    drop(replay_anchor);
 
     let mut next_payload = first_payload;
     let next_token = sign_request(&mut next_payload, 0, [0x43; 16], &signing_key);
@@ -1297,6 +1300,7 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
             .generation(),
         2
     );
+    drop(final_anchor);
     let old_replay = run_worker(
         "old-replay-run",
         &state_dir,

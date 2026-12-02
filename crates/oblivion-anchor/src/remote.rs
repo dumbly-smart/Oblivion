@@ -12,12 +12,14 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        mpsc::{Receiver, TrySendError, sync_channel},
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, Sender, TrySendError, channel, sync_channel},
     },
     thread,
     time::{Duration, Instant},
 };
 
+use rand::{RngCore, rngs::OsRng};
 use rustls::{
     ClientConfig, RootCertStore, ServerConfig, StreamOwned,
     client::ClientConnection,
@@ -31,7 +33,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     AnchorDatabase, Error, InvocationReceipt, MAX_INVOCATION_RESPONSE_BYTES, SignedInvocationId,
-    SseJournalState,
+    SseJournalState, WRITER_LEASE_TTL_MS, WriterFence,
 };
 use oblivion_registry::{RegistryCatalogAnchor, RegistryCatalogState};
 use oblivion_store::{
@@ -40,11 +42,13 @@ use oblivion_store::{
 
 const MAX_FRAME_BYTES: usize = 512 * 1024;
 const MAX_AUTHORIZATION_POLICY_BYTES: usize = 1024 * 1024;
-const PROTOCOL_VERSION: u8 = 4;
+const PROTOCOL_VERSION: u8 = 5;
 const INVOCATION_SLOT_BYTES: usize = 128;
 const INVOCATION_SNAPSHOT_ID_BYTES: usize = 128;
 const INVOCATION_GENERATION_DIGITS: usize = 20;
 const INVOCATION_CAPACITY_DIGITS: usize = 5;
+const WRITER_FENCE_TOKEN_DIGITS: usize = 20;
+const WRITER_LEASE_RENEW_INTERVAL: Duration = Duration::from_secs(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const ACCEPT_POLL: Duration = Duration::from_millis(10);
 const MAX_RATE_LIMIT_TOKENS: u32 = 1_000_000;
@@ -334,6 +338,9 @@ impl Request {
             | Self::CompareAndSwap { slot, .. }
             | Self::CheckpointLoad { slot }
             | Self::CheckpointCompareAndSwap { slot, .. }
+            | Self::WriterLeaseAcquire { slot, .. }
+            | Self::WriterLeaseRenew { slot, .. }
+            | Self::WriterLeaseRelease { slot, .. }
             | Self::CatalogLoad { slot }
             | Self::CatalogCompareAndSwap { slot, .. } => slot,
             Self::Invocation { wire } => wire.slot.trim_end_matches(' '),
@@ -359,6 +366,22 @@ enum Request {
         slot: String,
         expected_generation: Option<u64>,
         state: WireCheckpointState,
+        holder_id_hex: String,
+        fencing_token: String,
+    },
+    WriterLeaseAcquire {
+        slot: String,
+        holder_id_hex: String,
+    },
+    WriterLeaseRenew {
+        slot: String,
+        holder_id_hex: String,
+        fencing_token: String,
+    },
+    WriterLeaseRelease {
+        slot: String,
+        holder_id_hex: String,
+        fencing_token: String,
     },
     CatalogLoad {
         slot: String,
@@ -381,6 +404,7 @@ enum Response {
     CheckpointLoaded { state: Option<WireCheckpointState> },
     CatalogLoaded { state: Option<WireCatalogState> },
     Invocation { outcome: WireInvocationOutcome },
+    WriterLease { fencing_token: String },
     Updated,
     Error { code: WireError },
 }
@@ -433,6 +457,8 @@ struct WireInvocationRequest {
     secret_handle_hex: String,
     response_capacity: String,
     response_hex: String,
+    holder_id_hex: String,
+    fencing_token: String,
 }
 
 impl Drop for WireInvocationRequest {
@@ -611,7 +637,13 @@ impl WireInvocationRequest {
             || !has_lower_hex(&self.signature_hex, 64)
             || !has_lower_hex(&self.snapshot_id_hex, INVOCATION_SNAPSHOT_ID_BYTES)
             || !has_lower_hex(&self.secret_handle_hex, TRUSTED_CHECKPOINT_HANDLE_BYTES)
+            || !has_lower_hex(&self.holder_id_hex, 16)
         {
+            return Err(WireError::Protocol);
+        }
+
+        let fencing_token = parse_fixed_decimal(&self.fencing_token, WRITER_FENCE_TOKEN_DIGITS)?;
+        if fencing_token == 0 || i64::try_from(fencing_token).is_err() {
             return Err(WireError::Protocol);
         }
 
@@ -684,6 +716,10 @@ impl WireInvocationRequest {
             capacity,
         )?))
     }
+
+    fn writer_fence(&self) -> Result<WriterFence, WireError> {
+        parse_writer_fence(&self.holder_id_hex, &self.fencing_token)
+    }
 }
 
 fn has_lower_hex(encoded: &str, byte_count: usize) -> bool {
@@ -703,6 +739,18 @@ fn parse_fixed_decimal(encoded: &str, width: usize) -> Result<u64, WireError> {
 fn decode_fixed_hex<const N: usize>(encoded: &str) -> Result<[u8; N], WireError> {
     let bytes = decode_hex_bytes(encoded, N)?;
     bytes.try_into().map_err(|_| WireError::Protocol)
+}
+
+fn parse_writer_fence(holder_id_hex: &str, fencing_token: &str) -> Result<WriterFence, WireError> {
+    let holder_id = decode_fixed_hex::<16>(holder_id_hex)?;
+    let fencing_token = parse_fixed_decimal(fencing_token, WRITER_FENCE_TOKEN_DIGITS)?;
+    if fencing_token == 0 || i64::try_from(fencing_token).is_err() {
+        return Err(WireError::Protocol);
+    }
+    Ok(WriterFence {
+        holder_id,
+        fencing_token,
+    })
 }
 
 fn decode_padded_hex(encoded: &str, byte_count: usize) -> Result<Vec<u8>, WireError> {
@@ -799,6 +847,8 @@ enum WireError {
     Conflict,
     CommitIndeterminate,
     RateLimited,
+    WriterLeaseActive,
+    WriterLeaseLost,
     Unavailable,
     Protocol,
 }
@@ -975,7 +1025,8 @@ impl TlsSseJournalAnchor {
             Response::Updated
             | Response::CheckpointLoaded { .. }
             | Response::CatalogLoaded { .. }
-            | Response::Invocation { .. } => Err(Error::Protocol),
+            | Response::Invocation { .. }
+            | Response::WriterLease { .. } => Err(Error::Protocol),
         }
     }
 
@@ -994,7 +1045,8 @@ impl TlsSseJournalAnchor {
             Response::Loaded { .. }
             | Response::CheckpointLoaded { .. }
             | Response::CatalogLoaded { .. }
-            | Response::Invocation { .. } => Err(Error::Protocol),
+            | Response::Invocation { .. }
+            | Response::WriterLease { .. } => Err(Error::Protocol),
         }
     }
 }
@@ -1007,6 +1059,7 @@ impl TlsSseJournalAnchor {
 /// durable compare-and-swap state.
 pub struct TlsCheckpointAnchor {
     client: RemoteAnchorClient,
+    writer_lease: WriterLeaseGuard,
 }
 
 impl TlsCheckpointAnchor {
@@ -1016,14 +1069,20 @@ impl TlsCheckpointAnchor {
         slot: &str,
         config: Arc<ClientConfig>,
     ) -> Result<Self, Error> {
+        let client = RemoteAnchorClient::new(address, server_name, slot, config)?;
+        let writer_lease = WriterLeaseGuard::acquire(client.clone())?;
         Ok(Self {
-            client: RemoteAnchorClient::new(address, server_name, slot, config)?,
+            client,
+            writer_lease,
         })
     }
 }
 
 impl CheckpointAnchor for TlsCheckpointAnchor {
     fn load(&mut self) -> Result<Option<CheckpointAnchorRecord>, StoreError> {
+        self.writer_lease
+            .fence()
+            .map_err(|error| StoreError::Backend(error.to_string()))?;
         match self.client.exchange(Request::CheckpointLoad {
             slot: self.client.slot.clone(),
         }) {
@@ -1043,10 +1102,20 @@ impl CheckpointAnchor for TlsCheckpointAnchor {
         expected_generation: Option<u64>,
         next_record: CheckpointAnchorRecord,
     ) -> Result<(), StoreError> {
+        let fence = self
+            .writer_lease
+            .fence()
+            .map_err(|error| StoreError::Backend(error.to_string()))?;
         let request = Request::CheckpointCompareAndSwap {
             slot: self.client.slot.clone(),
             expected_generation,
             state: WireCheckpointState::from_record(&next_record),
+            holder_id_hex: encode_hex(&fence.holder_id),
+            fencing_token: format!(
+                "{:0width$}",
+                fence.fencing_token,
+                width = WRITER_FENCE_TOKEN_DIGITS
+            ),
         };
         match self.client.exchange_checkpoint_mutation(request) {
             Ok(Response::Updated) => Ok(()),
@@ -1121,6 +1190,13 @@ impl RegistryCatalogAnchor for TlsRegistryCatalogAnchor {
     }
 }
 
+#[derive(Clone, Copy)]
+struct InvocationRequestContext {
+    fence: WriterFence,
+    action: u8,
+}
+
+#[derive(Clone)]
 struct RemoteAnchorClient {
     address: SocketAddr,
     server_name: ServerName<'static>,
@@ -1212,7 +1288,7 @@ impl RemoteAnchorClient {
 
     fn invocation_request(
         &self,
-        action: u8,
+        context: InvocationRequestContext,
         invocation: &SignedInvocationId,
         expected_generation: Option<u64>,
         record: Option<&CheckpointAnchorRecord>,
@@ -1246,7 +1322,7 @@ impl RemoteAnchorClient {
         };
         let wire = WireInvocationRequest {
             slot: format!("{:<INVOCATION_SLOT_BYTES$}", self.slot),
-            action,
+            action: context.action,
             public_key_hex: encode_hex(invocation.public_key()),
             invocation_id_hex: encode_hex(invocation.invocation_id()),
             request_digest_hex: encode_hex(invocation.request_digest()),
@@ -1266,6 +1342,12 @@ impl RemoteAnchorClient {
                 width = INVOCATION_CAPACITY_DIGITS
             ),
             response_hex: encode_hex(response),
+            holder_id_hex: encode_hex(&context.fence.holder_id),
+            fencing_token: format!(
+                "{:0width$}",
+                context.fence.fencing_token,
+                width = WRITER_FENCE_TOKEN_DIGITS
+            ),
         };
         wire.validate().map_err(|_| Error::Protocol)?;
         Ok(Request::Invocation { wire })
@@ -1276,6 +1358,140 @@ impl RemoteAnchorClient {
             Response::Invocation { outcome } => Ok(outcome),
             Response::Error { code } => Err(error_from_wire(code)),
             _ => Err(Error::Protocol),
+        }
+    }
+}
+
+/// A witness-issued lease with a stable fencing token. Renewals retain the
+/// token; a takeover increments it, making every old token unusable for writes.
+struct WriterLeaseGuard {
+    fence: WriterFence,
+    lost: Arc<AtomicBool>,
+    stop: Sender<()>,
+    renewer: Option<thread::JoinHandle<()>>,
+}
+
+impl WriterLeaseGuard {
+    fn acquire(client: RemoteAnchorClient) -> Result<Self, Error> {
+        let mut holder_id = [0; 16];
+        OsRng
+            .try_fill_bytes(&mut holder_id)
+            .map_err(|_| Error::Randomness)?;
+        let holder_id_hex = encode_hex(&holder_id);
+        let fencing_token = match client.exchange(Request::WriterLeaseAcquire {
+            slot: client.slot.clone(),
+            holder_id_hex: holder_id_hex.clone(),
+        })? {
+            Response::WriterLease { fencing_token } => {
+                let token = parse_fixed_decimal(&fencing_token, WRITER_FENCE_TOKEN_DIGITS)
+                    .map_err(|_| Error::Protocol)?;
+                if token == 0 || i64::try_from(token).is_err() {
+                    return Err(Error::Protocol);
+                }
+                token
+            }
+            Response::Error { code } => return Err(error_from_wire(code)),
+            _ => return Err(Error::Protocol),
+        };
+        let fence = WriterFence {
+            holder_id,
+            fencing_token,
+        };
+        let lost = Arc::new(AtomicBool::new(false));
+        let lost_by_renewer = Arc::clone(&lost);
+        let lease_client = client.clone();
+        let lease_slot = client.slot.clone();
+        let lease_holder_id_hex = holder_id_hex.clone();
+        let (stop, stopped) = channel();
+        let renewer = match thread::Builder::new()
+            .name("oblivion-writer-lease".to_owned())
+            .spawn(move || {
+                let mut deadline = Instant::now() + Duration::from_millis(WRITER_LEASE_TTL_MS);
+                loop {
+                    match stopped.recv_timeout(WRITER_LEASE_RENEW_INTERVAL) {
+                        Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
+                        Err(RecvTimeoutError::Timeout) => {
+                            let renewal = lease_client.exchange(Request::WriterLeaseRenew {
+                                slot: lease_slot.clone(),
+                                holder_id_hex: lease_holder_id_hex.clone(),
+                                fencing_token: format!(
+                                    "{:0width$}",
+                                    fence.fencing_token,
+                                    width = WRITER_FENCE_TOKEN_DIGITS
+                                ),
+                            });
+                            match renewal {
+                                Ok(Response::Updated) => {
+                                    deadline =
+                                        Instant::now() + Duration::from_millis(WRITER_LEASE_TTL_MS);
+                                }
+                                Ok(Response::Error {
+                                    code: WireError::WriterLeaseLost,
+                                }) => {
+                                    lost_by_renewer.store(true, Ordering::Release);
+                                    break;
+                                }
+                                _ if Instant::now() >= deadline => {
+                                    lost_by_renewer.store(true, Ordering::Release);
+                                    break;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                let _ = lease_client.exchange(Request::WriterLeaseRelease {
+                    slot: lease_slot,
+                    holder_id_hex: lease_holder_id_hex,
+                    fencing_token: format!(
+                        "{:0width$}",
+                        fence.fencing_token,
+                        width = WRITER_FENCE_TOKEN_DIGITS
+                    ),
+                });
+            }) {
+            Ok(renewer) => renewer,
+            Err(error) => {
+                let _ = client.exchange(Request::WriterLeaseRelease {
+                    slot: client.slot.clone(),
+                    holder_id_hex,
+                    fencing_token: format!(
+                        "{:0width$}",
+                        fence.fencing_token,
+                        width = WRITER_FENCE_TOKEN_DIGITS
+                    ),
+                });
+                return Err(Error::Socket(format!(
+                    "could not start writer-lease renewal thread: {error}"
+                )));
+            }
+        };
+        Ok(Self {
+            fence,
+            lost,
+            stop,
+            renewer: Some(renewer),
+        })
+    }
+
+    fn fence(&self) -> Result<WriterFence, Error> {
+        if self.lost.load(Ordering::Acquire) {
+            Err(Error::WriterLeaseLost)
+        } else {
+            Ok(self.fence)
+        }
+    }
+
+    fn raw_fence(&self) -> WriterFence {
+        self.fence
+    }
+}
+
+impl Drop for WriterLeaseGuard {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        if let Some(renewer) = self.renewer.take() {
+            let _ = renewer.join();
         }
     }
 }
@@ -1293,6 +1509,7 @@ enum CheckpointMutationFailure {
 pub struct TlsInvocationAnchor {
     client: RemoteAnchorClient,
     response_capacity: usize,
+    writer_lease: WriterLeaseGuard,
 }
 
 impl TlsInvocationAnchor {
@@ -1308,9 +1525,12 @@ impl TlsInvocationAnchor {
         if !(1..=MAX_INVOCATION_RESPONSE_BYTES).contains(&response_capacity) {
             return Err(Error::Protocol);
         }
+        let client = RemoteAnchorClient::new(address, server_name, slot, config)?;
+        let writer_lease = WriterLeaseGuard::acquire(client.clone())?;
         Ok(Self {
-            client: RemoteAnchorClient::new(address, server_name, slot, config)?,
+            client,
             response_capacity,
+            writer_lease,
         })
     }
 
@@ -1319,9 +1539,10 @@ impl TlsInvocationAnchor {
         &self,
         invocation: &SignedInvocationId,
     ) -> Result<Option<InvocationReceipt>, Error> {
+        let fence = self.writer_lease.fence()?;
         let zeros = Zeroizing::new(vec![0; self.response_capacity]);
         let request = self.client.invocation_request(
-            0,
+            InvocationRequestContext { fence, action: 0 },
             invocation,
             None,
             None,
@@ -1342,8 +1563,9 @@ impl TlsInvocationAnchor {
         next_record: CheckpointAnchorRecord,
         response: &[u8],
     ) -> Result<InvocationReceipt, Error> {
+        let fence = self.writer_lease.fence()?;
         let request = self.client.invocation_request(
-            1,
+            InvocationRequestContext { fence, action: 1 },
             invocation,
             expected_generation,
             Some(&next_record),
@@ -1378,7 +1600,10 @@ impl TlsInvocationAnchor {
         response: &[u8],
     ) -> Result<InvocationReceipt, Error> {
         let request = self.client.invocation_request(
-            2,
+            InvocationRequestContext {
+                fence: self.writer_lease.raw_fence(),
+                action: 2,
+            },
             invocation,
             None,
             None,
@@ -1399,6 +1624,9 @@ impl TlsInvocationAnchor {
 
 impl CheckpointAnchor for TlsInvocationAnchor {
     fn load(&mut self) -> Result<Option<CheckpointAnchorRecord>, StoreError> {
+        self.writer_lease
+            .fence()
+            .map_err(|error| StoreError::Backend(error.to_string()))?;
         match self.client.exchange(Request::CheckpointLoad {
             slot: self.client.slot.clone(),
         }) {
@@ -1418,10 +1646,20 @@ impl CheckpointAnchor for TlsInvocationAnchor {
         expected_generation: Option<u64>,
         next_record: CheckpointAnchorRecord,
     ) -> Result<(), StoreError> {
+        let fence = self
+            .writer_lease
+            .fence()
+            .map_err(|error| StoreError::Backend(error.to_string()))?;
         let request = Request::CheckpointCompareAndSwap {
             slot: self.client.slot.clone(),
             expected_generation,
             state: WireCheckpointState::from_record(&next_record),
+            holder_id_hex: encode_hex(&fence.holder_id),
+            fencing_token: format!(
+                "{:0width$}",
+                fence.fencing_token,
+                width = WRITER_FENCE_TOKEN_DIGITS
+            ),
         };
         match self.client.exchange_checkpoint_mutation(request) {
             Ok(Response::Updated) => Ok(()),
@@ -1666,8 +1904,29 @@ fn serve_connection(
 fn decode_request(frame: &[u8]) -> Result<Request, WireError> {
     match serde_json::from_slice::<RequestEnvelope>(frame) {
         Ok(envelope) if envelope.version == PROTOCOL_VERSION => {
-            if let Request::Invocation { wire } = &envelope.request {
-                wire.validate()?;
+            match &envelope.request {
+                Request::Invocation { wire } => wire.validate()?,
+                Request::CheckpointCompareAndSwap {
+                    holder_id_hex,
+                    fencing_token,
+                    ..
+                }
+                | Request::WriterLeaseRenew {
+                    holder_id_hex,
+                    fencing_token,
+                    ..
+                }
+                | Request::WriterLeaseRelease {
+                    holder_id_hex,
+                    fencing_token,
+                    ..
+                } => {
+                    parse_writer_fence(holder_id_hex, fencing_token)?;
+                }
+                Request::WriterLeaseAcquire { holder_id_hex, .. } => {
+                    decode_fixed_hex::<16>(holder_id_hex)?;
+                }
+                _ => {}
             }
             Ok(envelope.request)
         }
@@ -1733,6 +1992,8 @@ fn serve_request(database: &mut AnchorDatabase, request: Request) -> Response {
             slot,
             expected_generation,
             state,
+            holder_id_hex,
+            fencing_token,
         } => {
             let state = match state.to_record() {
                 Ok(state) => state,
@@ -1742,7 +2003,11 @@ fn serve_request(database: &mut AnchorDatabase, request: Request) -> Response {
                     };
                 }
             };
-            let mut anchor = match database.checkpoint_anchor(&slot) {
+            let fence = match parse_writer_fence(&holder_id_hex, &fencing_token) {
+                Ok(fence) => fence,
+                Err(code) => return Response::Error { code },
+            };
+            let mut anchor = match database.checkpoint_anchor_fenced(&slot, fence) {
                 Ok(anchor) => anchor,
                 Err(error) => {
                     return Response::Error {
@@ -1754,6 +2019,59 @@ fn serve_request(database: &mut AnchorDatabase, request: Request) -> Response {
                 Ok(()) => Response::Updated,
                 Err(error) => Response::Error {
                     code: wire_from_store_error(error),
+                },
+            }
+        }
+        Request::WriterLeaseAcquire {
+            slot,
+            holder_id_hex,
+        } => {
+            let holder_id = match decode_fixed_hex::<16>(&holder_id_hex) {
+                Ok(holder_id) => holder_id,
+                Err(code) => return Response::Error { code },
+            };
+            match database.acquire_writer_lease(&slot, &holder_id) {
+                Ok(fencing_token) => Response::WriterLease {
+                    fencing_token: format!(
+                        "{:0width$}",
+                        fencing_token,
+                        width = WRITER_FENCE_TOKEN_DIGITS
+                    ),
+                },
+                Err(error) => Response::Error {
+                    code: wire_from_error(error),
+                },
+            }
+        }
+        Request::WriterLeaseRenew {
+            slot,
+            holder_id_hex,
+            fencing_token,
+        } => {
+            let fence = match parse_writer_fence(&holder_id_hex, &fencing_token) {
+                Ok(fence) => fence,
+                Err(code) => return Response::Error { code },
+            };
+            match database.renew_writer_lease(&slot, fence) {
+                Ok(()) => Response::Updated,
+                Err(error) => Response::Error {
+                    code: wire_from_error(error),
+                },
+            }
+        }
+        Request::WriterLeaseRelease {
+            slot,
+            holder_id_hex,
+            fencing_token,
+        } => {
+            let fence = match parse_writer_fence(&holder_id_hex, &fencing_token) {
+                Ok(fence) => fence,
+                Err(code) => return Response::Error { code },
+            };
+            match database.release_writer_lease(&slot, fence) {
+                Ok(()) => Response::Updated,
+                Err(error) => Response::Error {
+                    code: wire_from_error(error),
                 },
             }
         }
@@ -1839,13 +2157,18 @@ fn serve_invocation(database: &mut AnchorDatabase, wire: &WireInvocationRequest)
                     return invocation_error_response(2, 4, response_capacity);
                 }
             };
+            let fence = match wire.writer_fence() {
+                Ok(fence) => fence,
+                Err(_) => return invocation_error_response(2, 4, response_capacity),
+            };
             database
-                .commit_invocation(
+                .commit_invocation_fenced(
                     wire.slot.trim_end_matches(' '),
                     &invocation,
                     expected_generation,
                     record,
                     response.as_slice(),
+                    fence,
                 )
                 .map(Some)
                 .map_err(invocation_error_code)
@@ -1891,7 +2214,7 @@ fn invocation_error_response(status: u8, code: u8, response_capacity: usize) -> 
 
 fn invocation_error_code(error: Error) -> u8 {
     match error {
-        Error::Conflict => 1,
+        Error::Conflict | Error::WriterLeaseLost => 1,
         Error::CommitIndeterminate => 2,
         Error::InvalidInvocationSignature => 5,
         Error::InvalidSlot
@@ -1908,17 +2231,20 @@ fn invocation_error_code(error: Error) -> u8 {
 
 fn wire_error_code(error: WireError) -> u8 {
     match error {
-        WireError::Conflict => 1,
+        WireError::Conflict | WireError::WriterLeaseLost => 1,
         WireError::CommitIndeterminate => 2,
         WireError::Unavailable => 3,
         WireError::Protocol => 4,
         WireError::RateLimited => 5,
+        WireError::WriterLeaseActive => 6,
     }
 }
 
 fn wire_from_error(error: Error) -> WireError {
     match error {
         Error::Conflict => WireError::Conflict,
+        Error::WriterLeaseAlreadyActive => WireError::WriterLeaseActive,
+        Error::WriterLeaseLost => WireError::WriterLeaseLost,
         Error::CommitIndeterminate => WireError::CommitIndeterminate,
         Error::RateLimited => WireError::RateLimited,
         Error::Protocol | Error::InvalidSlot => WireError::Protocol,
@@ -1937,7 +2263,7 @@ fn wire_from_store_error(error: StoreError) -> WireError {
 
 fn store_error_from_wire(error: WireError, mutation: bool) -> StoreError {
     match error {
-        WireError::Conflict if mutation => StoreError::AnchorConflict,
+        WireError::Conflict | WireError::WriterLeaseLost if mutation => StoreError::AnchorConflict,
         WireError::CommitIndeterminate if mutation => StoreError::AnchorCommitUnknown,
         WireError::Conflict | WireError::CommitIndeterminate => {
             StoreError::Backend("unexpected checkpoint witness response".into())
@@ -1947,6 +2273,12 @@ fn store_error_from_wire(error: WireError, mutation: bool) -> StoreError {
         }
         WireError::RateLimited => {
             StoreError::Backend("remote checkpoint witness rate limit exceeded".into())
+        }
+        WireError::WriterLeaseActive => {
+            StoreError::Backend("remote checkpoint writer lease is active".into())
+        }
+        WireError::WriterLeaseLost => {
+            StoreError::Backend("remote checkpoint writer lease was lost".into())
         }
         WireError::Protocol => StoreError::Integrity,
     }
@@ -1963,6 +2295,8 @@ fn anchor_error_from_registry(error: oblivion_registry::Error) -> Error {
 fn error_from_wire(error: WireError) -> Error {
     match error {
         WireError::Conflict => Error::Conflict,
+        WireError::WriterLeaseActive => Error::WriterLeaseAlreadyActive,
+        WireError::WriterLeaseLost => Error::WriterLeaseLost,
         WireError::CommitIndeterminate => Error::CommitIndeterminate,
         WireError::RateLimited => Error::RateLimited,
         WireError::Unavailable => Error::Socket("remote anchor unavailable".into()),
@@ -1972,9 +2306,11 @@ fn error_from_wire(error: WireError) -> Error {
 
 fn registry_error_from_wire(error: WireError, mutation: bool) -> oblivion_registry::Error {
     match error {
-        WireError::Conflict if mutation => oblivion_registry::Error::AnchorConflict,
+        WireError::Conflict | WireError::WriterLeaseLost if mutation => {
+            oblivion_registry::Error::AnchorConflict
+        }
         WireError::CommitIndeterminate if mutation => oblivion_registry::Error::AnchorCommitUnknown,
-        WireError::Conflict => {
+        WireError::Conflict | WireError::WriterLeaseActive | WireError::WriterLeaseLost => {
             oblivion_registry::Error::Anchor("unexpected catalog conflict on load".into())
         }
         WireError::CommitIndeterminate | WireError::Unavailable => {
@@ -2322,13 +2658,13 @@ mod tests {
 
     #[test]
     fn remote_protocol_requires_version_and_rejects_unknown_fields() {
-        let valid = br#"{"version":4,"request":{"operation":"load","slot":"sse-slot"}}"#;
+        let valid = br#"{"version":5,"request":{"operation":"load","slot":"sse-slot"}}"#;
         assert!(matches!(
             decode_request(valid),
             Ok(Request::Load { slot }) if slot == "sse-slot"
         ));
 
-        let unsupported = br#"{"version":3,"request":{"operation":"load","slot":"sse-slot"}}"#;
+        let unsupported = br#"{"version":4,"request":{"operation":"load","slot":"sse-slot"}}"#;
         assert!(matches!(
             decode_request(unsupported),
             Err(WireError::Protocol)
@@ -2341,20 +2677,20 @@ mod tests {
         ));
 
         let unknown_field =
-            br#"{"version":4,"request":{"operation":"load","slot":"sse-slot","extra":true}}"#;
+            br#"{"version":5,"request":{"operation":"load","slot":"sse-slot","extra":true}}"#;
         assert!(matches!(
             decode_request(unknown_field),
             Err(WireError::Protocol)
         ));
 
         let catalog_load =
-            br#"{"version":4,"request":{"operation":"catalog_load","slot":"functions"}}"#;
+            br#"{"version":5,"request":{"operation":"catalog_load","slot":"functions"}}"#;
         assert!(matches!(
             decode_request(catalog_load),
             Ok(Request::CatalogLoad { slot }) if slot == "functions"
         ));
 
-        let malformed_catalog_cas = br#"{"version":4,"request":{"operation":"catalog_compare_and_swap","slot":"functions","expected":null,"next_version":1,"next_digest":[1,2]}}"#;
+        let malformed_catalog_cas = br#"{"version":5,"request":{"operation":"catalog_compare_and_swap","slot":"functions","expected":null,"next_version":1,"next_digest":[1,2]}}"#;
         assert!(matches!(
             decode_request(malformed_catalog_cas),
             Err(WireError::Protocol)
@@ -2363,7 +2699,7 @@ mod tests {
 
     fn fixed_invocation_request(action: u8) -> Vec<u8> {
         format!(
-            r#"{{"version":4,"request":{{"operation":"invocation","wire":{{"slot":"{:<128}","action":{},"public_key_hex":"{}","invocation_id_hex":"{}","request_digest_hex":"{}","signature_hex":"{}","expected_present":0,"expected_generation":"{}","record_present":{},"snapshot_id_hex":"{}","secret_handle_hex":"{}","response_capacity":"00080","response_hex":"{}"}}}}}}"#,
+            r#"{{"version":5,"request":{{"operation":"invocation","wire":{{"slot":"{:<128}","action":{},"public_key_hex":"{}","invocation_id_hex":"{}","request_digest_hex":"{}","signature_hex":"{}","expected_present":0,"expected_generation":"{}","record_present":{},"snapshot_id_hex":"{}","secret_handle_hex":"{}","response_capacity":"00080","response_hex":"{}","holder_id_hex":"{}","fencing_token":"00000000000000000001"}}}}}}"#,
             "invocation-slot",
             action,
             "00".repeat(32),
@@ -2375,6 +2711,7 @@ mod tests {
             "00".repeat(128),
             "00".repeat(88),
             "00".repeat(80),
+            "77".repeat(16),
         )
         .into_bytes()
     }
@@ -2433,6 +2770,8 @@ mod tests {
                 .unwrap_or_else(|| "00".repeat(TRUSTED_CHECKPOINT_HANDLE_BYTES)),
             response_capacity: format!("{:05}", response.len()),
             response_hex: super::encode_hex(response),
+            holder_id_hex: super::encode_hex(&[0x77; 16]),
+            fencing_token: format!("{:020}", 1),
         }
     }
 
@@ -2530,7 +2869,7 @@ mod tests {
                 AnchorDatabase::open(&witness_database_path, Zeroizing::new([0x4d; 32]))
                     .expect("witness database");
 
-            for request_number in 0..2 {
+            for request_number in 0..3 {
                 let (tcp, _) = listener.accept().expect("client connection");
                 let stream = DeadlineStream::with_timeout(tcp, IO_TIMEOUT);
                 let connection =
@@ -2548,16 +2887,31 @@ mod tests {
                     .expect("authenticated client certificate");
                 assert!(authorization.allows(certificate.as_ref(), request.slot()));
 
-                // This is the production request decoder and SQLite-backed request handler.
-                // On the first request it commits the checkpoint and receipt before the test
-                // intentionally drops the TLS connection without writing the response.
+                // Use the production decoder and SQLite-backed request handler. The second
+                // request commits the receipt before its reply is intentionally dropped.
                 let response = serve_request(&mut database, request);
+                if request_number == 0 {
+                    assert!(matches!(
+                        &response,
+                        Response::WriterLease { fencing_token } if fencing_token == "00000000000000000001"
+                    ));
+                    let frame = Zeroizing::new(
+                        serde_json::to_vec(&ResponseEnvelope {
+                            version: PROTOCOL_VERSION,
+                            response,
+                        })
+                        .expect("lease response envelope"),
+                    );
+                    write_frame(&mut stream, &frame).expect("write lease response");
+                    stream.flush().expect("flush lease response");
+                    continue;
+                }
                 assert!(matches!(
                     &response,
                     Response::Invocation { outcome }
                         if outcome.status == 1 && outcome.receipt_present == 1
                 ));
-                if request_number == 0 {
+                if request_number == 1 {
                     drop(stream);
                     continue;
                 }
@@ -2616,7 +2970,7 @@ mod tests {
     }
 
     #[test]
-    fn invocation_v3_request_actions_have_the_same_fixed_shape() {
+    fn invocation_v5_request_actions_have_the_same_fixed_shape() {
         let mut encoded_lengths = Vec::new();
 
         for action in 0..=2 {
@@ -2638,7 +2992,7 @@ mod tests {
     }
 
     #[test]
-    fn invocation_v3_rejects_malformed_fixed_width_fields() {
+    fn invocation_v5_rejects_malformed_fixed_width_fields() {
         let invalid_hex = String::from_utf8(fixed_invocation_request(0))
             .expect("request frame")
             .replacen(r#""public_key_hex":"00"#, r#""public_key_hex":"0g"#, 1);
@@ -2711,6 +3065,9 @@ mod tests {
         ));
         let mut database = AnchorDatabase::open(&path, zeroize::Zeroizing::new([0x37; 32]))
             .expect("anchor database");
+        database
+            .acquire_writer_lease("runtime-slot", &[0x77; 16])
+            .expect("writer lease");
         let invocation = signed_invocation(7, [0x42; 16], [0x53; 32]);
         let response = [0x5a; 80];
 
@@ -2780,6 +3137,76 @@ mod tests {
         });
         assert!(lengths.windows(2).all(|pair| pair[0] == pair[1]));
 
+        drop(database);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn stale_remote_writer_fence_cannot_publish_an_invocation_receipt() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "oblivion-stale-writer-invocation-{}-{unique}.sqlite",
+            std::process::id()
+        ));
+        let mut database = AnchorDatabase::open(&path, zeroize::Zeroizing::new([0x39; 32]))
+            .expect("anchor database");
+        let first_holder = [0x77; 16];
+        let second_holder = [0x88; 16];
+        let now = crate::wall_clock_millis().expect("witness time");
+        assert_eq!(
+            database
+                .acquire_writer_lease_at("runtime-slot", &first_holder, now)
+                .expect("first writer lease"),
+            1
+        );
+        assert_eq!(
+            database
+                .acquire_writer_lease_at(
+                    "runtime-slot",
+                    &second_holder,
+                    now + crate::WRITER_LEASE_TTL_MS,
+                )
+                .expect("take over expired lease"),
+            2
+        );
+
+        let invocation = signed_invocation(8, [0x62; 16], [0x73; 32]);
+        let response = [0x5b; 80];
+        let record = checkpoint_record("snapshot-current", 1);
+        let stale = super::serve_invocation(
+            &mut database,
+            &invocation_wire(&invocation, 1, None, Some(&record), &response),
+        );
+        let stale_outcome = invocation_outcome(&stale);
+        assert_eq!(stale_outcome.status, 2);
+        assert_eq!(stale_outcome.error_code, 1);
+        assert!(
+            database
+                .load_invocation_receipt("runtime-slot", &invocation)
+                .expect("receipt lookup")
+                .is_none()
+        );
+
+        let mut current_wire = invocation_wire(&invocation, 1, None, Some(&record), &response);
+        current_wire.holder_id_hex = super::encode_hex(&second_holder);
+        current_wire.fencing_token = format!("{:020}", 2);
+        let current = super::serve_invocation(&mut database, &current_wire);
+        let current_outcome = invocation_outcome(&current);
+        assert_eq!(current_outcome.status, 1);
+        assert_eq!(current_outcome.receipt_present, 1);
+        assert_eq!(
+            database
+                .load_invocation_receipt("runtime-slot", &invocation)
+                .expect("committed receipt")
+                .expect("receipt")
+                .response(),
+            &response
+        );
         drop(database);
         let _ = std::fs::remove_file(path);
     }

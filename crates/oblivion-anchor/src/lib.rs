@@ -16,11 +16,11 @@ use oblivion_registry::{
 };
 use oblivion_store::{self as store, CheckpointAnchor, CheckpointAnchorRecord};
 use rand::{RngCore, rngs::OsRng};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zeroize::{Zeroize, Zeroizing};
 
 #[cfg(unix)]
@@ -50,7 +50,8 @@ const MAX_SLOT_BYTES: usize = 128;
 pub const INVOCATION_ID_BYTES: usize = 16;
 pub const INVOCATION_DIGEST_BYTES: usize = 32;
 pub const MAX_INVOCATION_RESPONSE_BYTES: usize = 64 * 1024;
-const SCHEMA_VERSION: u32 = 4;
+const SCHEMA_VERSION: u32 = 5;
+pub(crate) const WRITER_LEASE_TTL_MS: u64 = 30_000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -88,6 +89,12 @@ pub enum Error {
     Socket(String),
     #[error("another durable worker already holds this invocation slot")]
     InvocationWriterAlreadyActive,
+    #[error("another remote writer currently holds this checkpoint slot")]
+    WriterLeaseAlreadyActive,
+    #[error("remote writer lease is expired or has been fenced by a newer writer")]
+    WriterLeaseLost,
+    #[error("witness clock is outside the supported range")]
+    ClockRange,
     #[error("invocation writer lock operation failed: {0}")]
     InvocationWriterLock(String),
     #[error("anchor service protocol message is malformed or unsupported")]
@@ -109,6 +116,12 @@ impl From<rusqlite::Error> for Error {
 pub struct AnchorDatabase {
     connection: Connection,
     master_key: Zeroizing<[u8; 32]>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct WriterFence {
+    pub(crate) holder_id: [u8; 16],
+    pub(crate) fencing_token: u64,
 }
 
 /// The current SSE journal head stored by the independent anchor service.
@@ -339,11 +352,11 @@ impl AnchorDatabase {
                 )?;
                 tx.commit()?;
             }
-            3 => {}
+            3 | 4 => {}
             SCHEMA_VERSION => {}
             other => return Err(Error::UnsupportedSchema(other)),
         }
-        if schema_version < SCHEMA_VERSION {
+        if schema_version < 4 {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Exclusive)?;
             tx.execute_batch(
                 "CREATE TABLE sse_journal_anchor (
@@ -356,9 +369,161 @@ impl AnchorDatabase {
             )?;
             tx.commit()?;
         }
+        if schema_version < 5 {
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Exclusive)?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS writer_lease (
+                    slot TEXT PRIMARY KEY NOT NULL,
+                    fencing_token INTEGER NOT NULL CHECK (fencing_token > 0),
+                    holder_id BLOB NOT NULL CHECK (length(holder_id) = 16),
+                    expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms >= 0)
+                );
+                CREATE TABLE IF NOT EXISTS witness_clock (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    last_ms INTEGER NOT NULL CHECK (last_ms >= 0)
+                );
+                INSERT OR IGNORE INTO witness_clock(id, last_ms) VALUES (1, 0);
+                PRAGMA user_version = 5;",
+            )?;
+            tx.commit()?;
+        }
         Ok(Self {
             connection,
             master_key,
+        })
+    }
+
+    pub fn acquire_writer_lease(&mut self, slot: &str, holder_id: &[u8; 16]) -> Result<u64, Error> {
+        self.acquire_writer_lease_at(slot, holder_id, wall_clock_millis()?)
+    }
+
+    pub(crate) fn acquire_writer_lease_at(
+        &mut self,
+        slot: &str,
+        holder_id: &[u8; 16],
+        wall_now_ms: u64,
+    ) -> Result<u64, Error> {
+        validate_slot(slot)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now_ms = witness_now_millis(&tx, wall_now_ms)?;
+        let current: Option<(i64, Vec<u8>, i64)> = tx
+            .query_row(
+                "SELECT fencing_token, holder_id, expires_at_ms FROM writer_lease WHERE slot = ?1",
+                [slot],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let fencing_token = match current {
+            Some((token, current_holder, expires_at)) => {
+                let token = u64::try_from(token).map_err(|_| Error::IntegerRange)?;
+                let expires_at = u64::try_from(expires_at).map_err(|_| Error::ClockRange)?;
+                if expires_at > now_ms && current_holder.as_slice() != holder_id {
+                    return Err(Error::WriterLeaseAlreadyActive);
+                }
+                if expires_at > now_ms && current_holder.as_slice() == holder_id {
+                    token
+                } else {
+                    token.checked_add(1).ok_or(Error::IntegerRange)?
+                }
+            }
+            None => 1,
+        };
+        let expires_at_ms = lease_expiry(now_ms)?;
+        tx.execute(
+            "INSERT INTO writer_lease(slot, fencing_token, holder_id, expires_at_ms) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(slot) DO UPDATE SET fencing_token = excluded.fencing_token, holder_id = excluded.holder_id, expires_at_ms = excluded.expires_at_ms",
+            params![
+                slot,
+                i64::try_from(fencing_token).map_err(|_| Error::IntegerRange)?,
+                holder_id.as_slice(),
+                expires_at_ms,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(fencing_token)
+    }
+
+    pub(crate) fn renew_writer_lease(
+        &mut self,
+        slot: &str,
+        fence: WriterFence,
+    ) -> Result<(), Error> {
+        self.renew_writer_lease_at(slot, fence, wall_clock_millis()?)
+    }
+
+    pub(crate) fn renew_writer_lease_at(
+        &mut self,
+        slot: &str,
+        fence: WriterFence,
+        wall_now_ms: u64,
+    ) -> Result<(), Error> {
+        validate_slot(slot)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now_ms = witness_now_millis(&tx, wall_now_ms)?;
+        if let Err(error) = validate_writer_fence(&tx, slot, fence, now_ms) {
+            tx.commit()?;
+            return Err(error);
+        }
+        tx.execute(
+            "UPDATE writer_lease SET expires_at_ms = ?4 WHERE slot = ?1 AND fencing_token = ?2 AND holder_id = ?3",
+            params![
+                slot,
+                i64::try_from(fence.fencing_token).map_err(|_| Error::IntegerRange)?,
+                fence.holder_id.as_slice(),
+                lease_expiry(now_ms)?,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn release_writer_lease(
+        &mut self,
+        slot: &str,
+        fence: WriterFence,
+    ) -> Result<(), Error> {
+        self.release_writer_lease_at(slot, fence, wall_clock_millis()?)
+    }
+
+    pub(crate) fn release_writer_lease_at(
+        &mut self,
+        slot: &str,
+        fence: WriterFence,
+        wall_now_ms: u64,
+    ) -> Result<(), Error> {
+        validate_slot(slot)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now_ms = witness_now_millis(&tx, wall_now_ms)?;
+        tx.execute(
+            "UPDATE writer_lease SET expires_at_ms = ?4 WHERE slot = ?1 AND fencing_token = ?2 AND holder_id = ?3",
+            params![
+                slot,
+                i64::try_from(fence.fencing_token).map_err(|_| Error::IntegerRange)?,
+                fence.holder_id.as_slice(),
+                i64::try_from(now_ms).map_err(|_| Error::ClockRange)?,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn checkpoint_anchor_fenced(
+        &mut self,
+        slot: &str,
+        fence: WriterFence,
+    ) -> Result<CheckpointSlot<'_>, Error> {
+        validate_slot(slot)?;
+        Ok(CheckpointSlot {
+            connection: &mut self.connection,
+            master_key: &self.master_key,
+            slot: slot.to_owned(),
+            fence: Some(fence),
         })
     }
 
@@ -368,6 +533,7 @@ impl AnchorDatabase {
             connection: &mut self.connection,
             master_key: &self.master_key,
             slot: slot.to_owned(),
+            fence: None,
         })
     }
 
@@ -429,20 +595,80 @@ impl AnchorDatabase {
         next_record: CheckpointAnchorRecord,
         response: &[u8],
     ) -> Result<InvocationReceipt, Error> {
+        self.commit_invocation_inner(
+            slot,
+            invocation,
+            expected_generation,
+            next_record,
+            response,
+            None,
+        )
+    }
+
+    pub(crate) fn commit_invocation_fenced(
+        &mut self,
+        slot: &str,
+        invocation: &SignedInvocationId,
+        expected_generation: Option<u64>,
+        next_record: CheckpointAnchorRecord,
+        response: &[u8],
+        fence: WriterFence,
+    ) -> Result<InvocationReceipt, Error> {
+        self.commit_invocation_inner(
+            slot,
+            invocation,
+            expected_generation,
+            next_record,
+            response,
+            Some(fence),
+        )
+    }
+
+    fn commit_invocation_inner(
+        &mut self,
+        slot: &str,
+        invocation: &SignedInvocationId,
+        expected_generation: Option<u64>,
+        next_record: CheckpointAnchorRecord,
+        response: &[u8],
+        fence: Option<WriterFence>,
+    ) -> Result<InvocationReceipt, Error> {
         validate_slot(slot)?;
         invocation.verify()?;
         if response.len() > MAX_INVOCATION_RESPONSE_BYTES {
             return Err(Error::InvocationResponseTooLarge);
         }
         let lookup = invocation_lookup_token(&self.master_key, slot, invocation)?;
-        if let Some(receipt) = load_invocation_receipt(
-            &self.connection,
-            &self.master_key,
-            slot,
-            &lookup,
-            invocation.request_digest(),
-        )? {
-            return Ok(receipt);
+        if fence.is_none() {
+            if let Some(receipt) = load_invocation_receipt(
+                &self.connection,
+                &self.master_key,
+                slot,
+                &lookup,
+                invocation.request_digest(),
+            )? {
+                return Ok(receipt);
+            }
+        } else if let Some(fence) = fence {
+            let tx = self
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let now_ms = witness_now_millis(&tx, wall_clock_millis()?)?;
+            if let Err(error) = validate_writer_fence(&tx, slot, fence, now_ms) {
+                tx.commit()?;
+                return Err(error);
+            }
+            if let Some(receipt) = load_invocation_receipt(
+                &tx,
+                &self.master_key,
+                slot,
+                &lookup,
+                invocation.request_digest(),
+            )? {
+                tx.commit()?;
+                return Ok(receipt);
+            }
+            tx.commit()?;
         }
 
         let next_generation = expected_generation
@@ -496,6 +722,13 @@ impl AnchorDatabase {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(fence) = fence {
+            let now_ms = witness_now_millis(&tx, wall_clock_millis()?)?;
+            if let Err(error) = validate_writer_fence(&tx, slot, fence, now_ms) {
+                tx.commit()?;
+                return Err(error);
+            }
+        }
         if let Some(receipt) = load_invocation_receipt(
             &tx,
             &self.master_key,
@@ -546,6 +779,7 @@ pub struct CheckpointSlot<'a> {
     connection: &'a mut Connection,
     master_key: &'a [u8; 32],
     slot: String,
+    fence: Option<WriterFence>,
 }
 
 impl CheckpointAnchor for CheckpointSlot<'_> {
@@ -564,6 +798,7 @@ impl CheckpointAnchor for CheckpointSlot<'_> {
             &self.slot,
             expected_generation,
             next_record,
+            self.fence,
         )
         .map_err(map_store_error)
     }
@@ -954,6 +1189,7 @@ fn compare_and_swap_checkpoint(
     slot: &str,
     expected_generation: Option<u64>,
     next_record: CheckpointAnchorRecord,
+    fence: Option<WriterFence>,
 ) -> Result<(), Error> {
     let next_generation = next_record.generation();
     let expected_next = match expected_generation {
@@ -982,6 +1218,13 @@ fn compare_and_swap_checkpoint(
         .map_err(|_| Error::Cryptography)?;
 
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(fence) = fence {
+        let now_ms = witness_now_millis(&tx, wall_clock_millis()?)?;
+        if let Err(error) = validate_writer_fence(&tx, slot, fence, now_ms) {
+            tx.commit()?;
+            return Err(error);
+        }
+    }
     let current: Option<i64> = tx
         .query_row(
             "SELECT generation FROM checkpoint_anchor WHERE slot = ?1",
@@ -1009,6 +1252,63 @@ fn compare_and_swap_checkpoint(
     // The transaction outcome can be ambiguous after an I/O error. Callers
     // must reload the anchor instead of assuming either outcome.
     tx.commit().map_err(|_| Error::CommitIndeterminate)?;
+    Ok(())
+}
+
+fn wall_clock_millis() -> Result<u64, Error> {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Error::ClockRange)?
+        .as_millis();
+    u64::try_from(millis).map_err(|_| Error::ClockRange)
+}
+
+fn lease_expiry(now_ms: u64) -> Result<i64, Error> {
+    let expires_at = now_ms
+        .checked_add(WRITER_LEASE_TTL_MS)
+        .ok_or(Error::ClockRange)?;
+    i64::try_from(expires_at).map_err(|_| Error::ClockRange)
+}
+
+fn witness_now_millis(tx: &Transaction<'_>, wall_now_ms: u64) -> Result<u64, Error> {
+    let wall_now_ms = i64::try_from(wall_now_ms).map_err(|_| Error::ClockRange)?;
+    let last_ms: i64 = tx.query_row(
+        "SELECT last_ms FROM witness_clock WHERE id = 1",
+        [],
+        |row| row.get(0),
+    )?;
+    let effective = last_ms.max(wall_now_ms);
+    if effective != last_ms {
+        tx.execute(
+            "UPDATE witness_clock SET last_ms = ?1 WHERE id = 1",
+            [effective],
+        )?;
+    }
+    u64::try_from(effective).map_err(|_| Error::ClockRange)
+}
+
+fn validate_writer_fence(
+    tx: &Transaction<'_>,
+    slot: &str,
+    fence: WriterFence,
+    now_ms: u64,
+) -> Result<(), Error> {
+    let current: Option<(i64, Vec<u8>, i64)> = tx
+        .query_row(
+            "SELECT fencing_token, holder_id, expires_at_ms FROM writer_lease WHERE slot = ?1",
+            [slot],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((token, holder, expires_at)) = current else {
+        return Err(Error::WriterLeaseLost);
+    };
+    let token = u64::try_from(token).map_err(|_| Error::IntegerRange)?;
+    let expires_at = u64::try_from(expires_at).map_err(|_| Error::ClockRange)?;
+    if token != fence.fencing_token || holder.as_slice() != fence.holder_id || expires_at <= now_ms
+    {
+        return Err(Error::WriterLeaseLost);
+    }
     Ok(())
 }
 
@@ -1158,6 +1458,180 @@ mod tests {
             "oblivion-anchor-{label}-{}-{nonce}.sqlite",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn remote_writer_leases_are_exclusive_and_expired_tokens_are_fenced() {
+        let path = path("writer-lease");
+        let mut database = AnchorDatabase::open(&path, Zeroizing::new([0x71; 32])).unwrap();
+        let first_holder = [0x11; 16];
+        let second_holder = [0x22; 16];
+        let now = wall_clock_millis().unwrap();
+        let first_token = database
+            .acquire_writer_lease_at("remote-store", &first_holder, now)
+            .unwrap();
+        assert_eq!(first_token, 1);
+
+        assert!(matches!(
+            database.acquire_writer_lease_at("remote-store", &second_holder, now + 1),
+            Err(Error::WriterLeaseAlreadyActive)
+        ));
+        let first_fence = WriterFence {
+            holder_id: first_holder,
+            fencing_token: first_token,
+        };
+        database
+            .renew_writer_lease_at("remote-store", first_fence, now + 100)
+            .unwrap();
+
+        let second_token = database
+            .acquire_writer_lease_at(
+                "remote-store",
+                &second_holder,
+                now + 100 + WRITER_LEASE_TTL_MS,
+            )
+            .unwrap();
+        assert_eq!(second_token, first_token + 1);
+        assert!(matches!(
+            database.renew_writer_lease_at("remote-store", first_fence, now + 101),
+            Err(Error::WriterLeaseLost)
+        ));
+
+        let second_fence = WriterFence {
+            holder_id: second_holder,
+            fencing_token: second_token,
+        };
+        database
+            .renew_writer_lease("remote-store", second_fence)
+            .unwrap();
+        database
+            .release_writer_lease_at("remote-store", first_fence, now + 102)
+            .unwrap();
+        assert!(matches!(
+            database.acquire_writer_lease_at("remote-store", &first_holder, now + 103),
+            Err(Error::WriterLeaseAlreadyActive)
+        ));
+        drop(database);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn an_observed_expired_lease_stays_expired_after_witness_clock_rollback() {
+        let path = path("writer-lease-clock-rollback");
+        let mut database = AnchorDatabase::open(&path, Zeroizing::new([0x73; 32])).unwrap();
+        let holder_id = [0x41; 16];
+        let now = wall_clock_millis().unwrap();
+        let fence = WriterFence {
+            holder_id,
+            fencing_token: database
+                .acquire_writer_lease_at("rollback-store", &holder_id, now)
+                .unwrap(),
+        };
+        let expires_at = now + WRITER_LEASE_TTL_MS;
+
+        assert!(matches!(
+            database.renew_writer_lease_at("rollback-store", fence, expires_at),
+            Err(Error::WriterLeaseLost)
+        ));
+        assert!(matches!(
+            database.renew_writer_lease_at("rollback-store", fence, expires_at - 1),
+            Err(Error::WriterLeaseLost)
+        ));
+
+        drop(database);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn remote_writer_fencing_tokens_survive_witness_database_reopen() {
+        let path = path("writer-lease-reopen");
+        let first_holder = [0x51; 16];
+        let second_holder = [0x52; 16];
+        let now = wall_clock_millis().unwrap();
+        {
+            let mut database = AnchorDatabase::open(&path, Zeroizing::new([0x74; 32])).unwrap();
+            assert_eq!(
+                database
+                    .acquire_writer_lease_at("persisted-store", &first_holder, now)
+                    .unwrap(),
+                1
+            );
+        }
+        {
+            let mut database = AnchorDatabase::open(&path, Zeroizing::new([0x74; 32])).unwrap();
+            assert!(matches!(
+                database.acquire_writer_lease_at("persisted-store", &second_holder, now + 1),
+                Err(Error::WriterLeaseAlreadyActive)
+            ));
+            assert_eq!(
+                database
+                    .acquire_writer_lease_at(
+                        "persisted-store",
+                        &second_holder,
+                        now + WRITER_LEASE_TTL_MS,
+                    )
+                    .unwrap(),
+                2
+            );
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn remote_checkpoint_cas_rejects_a_superseded_fencing_token() {
+        let path = path("writer-fence-cas");
+        let mut database = AnchorDatabase::open(&path, Zeroizing::new([0x72; 32])).unwrap();
+        let first_holder = [0x31; 16];
+        let second_holder = [0x32; 16];
+        let now = wall_clock_millis().unwrap();
+        let first_token = database
+            .acquire_writer_lease_at("fenced-store", &first_holder, now)
+            .unwrap();
+        let second_token = database
+            .acquire_writer_lease_at("fenced-store", &second_holder, now + WRITER_LEASE_TTL_MS)
+            .unwrap();
+        assert_eq!(second_token, first_token + 1);
+
+        let stale = CheckpointAnchorRecord::new("snap-stale", &handle(1)).unwrap();
+        let mut stale_anchor = database
+            .checkpoint_anchor_fenced(
+                "fenced-store",
+                WriterFence {
+                    holder_id: first_holder,
+                    fencing_token: first_token,
+                },
+            )
+            .unwrap();
+        assert!(matches!(
+            stale_anchor.compare_and_swap(None, stale),
+            Err(store::Error::Backend(message)) if message.contains("fenced")
+        ));
+        drop(stale_anchor);
+
+        let current = CheckpointAnchorRecord::new("snap-current", &handle(1)).unwrap();
+        let mut current_anchor = database
+            .checkpoint_anchor_fenced(
+                "fenced-store",
+                WriterFence {
+                    holder_id: second_holder,
+                    fencing_token: second_token,
+                },
+            )
+            .unwrap();
+        current_anchor.compare_and_swap(None, current).unwrap();
+        drop(current_anchor);
+        assert_eq!(
+            database
+                .checkpoint_anchor("fenced-store")
+                .unwrap()
+                .load()
+                .unwrap()
+                .unwrap()
+                .snapshot_id(),
+            "snap-current"
+        );
+        drop(database);
+        let _ = std::fs::remove_file(path);
     }
 
     fn handle(generation: u64) -> [u8; HANDLE_BYTES] {
@@ -1785,7 +2259,7 @@ mod tests {
             .connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(schema_version, 4);
+        assert_eq!(schema_version, 5);
         drop(db);
         let _ = std::fs::remove_file(path);
     }
@@ -1954,7 +2428,7 @@ mod tests {
             .connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(schema_version, 4);
+        assert_eq!(schema_version, 5);
         drop(db);
         let _ = std::fs::remove_file(path);
     }
