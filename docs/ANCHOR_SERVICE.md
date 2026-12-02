@@ -86,7 +86,7 @@ and remote invocation durability using separate all-or-none environment
 blocks. The runtime's remote invocation mode keeps encrypted snapshot files in
 the worker's local state directory; the witness stores checkpoint handles and
 receipts but does not replicate those files. The remote mTLS request/response
-envelope uses protocol version 4; v3 and older peers fail closed. This is
+envelope uses protocol version 5; v4 and older peers fail closed. This is
 separate from the local Unix protocol, which remains version 2.
 
 Start the witness with:
@@ -205,7 +205,7 @@ witness unavailability, catalog rollback/equivocation, and indeterminate CAS
 results prevent worker readiness; there is no local fallback or automatic
 retry. The worker verifies the publisher signature and embedded module
 bindings, then activates the catalog before announcing readiness. The network path is synchronous,
-uses one bounded 512 KiB protocol-version-4 JSON frame per
+uses one bounded 512 KiB protocol-version-5 JSON frame per
 connection, a five-second TCP connect timeout, and an absolute five-second
 TLS/frame I/O deadline shared by reads and writes after connect/accept. The
 deadline includes the TLS handshake, so byte trickling cannot reset it. Four
@@ -250,7 +250,7 @@ cargo run --locked -p oblivion-server -- executor-worker /var/lib/oblivion/run
 ```
 
 The runtime fixes invocation responses to `PAYLOAD_BYTES` (80 bytes) and
-configures that as the public response capacity. The version-4 mTLS envelope
+configures that as the public response capacity. The version-5 mTLS envelope
 carries fixed-width invocation identity, action, checkpoint and response
 fields.
 The server sees these values after TLS decryption. The network observer sees
@@ -280,9 +280,13 @@ does not hide receipt-hit status from the trusted witness. An external network
 observer sees fixed-capacity messages for a public configuration, but still
 sees the number and timing of load/finish/confirm calls, connection failures
 and worker restarts. The witness stores no snapshot bytes and supplies no
-host failover or distributed lease. Its atomic generation CAS rejects stale
-writers, but multiple workers may compute from the same prior checkpoint and
-only a current-generation writer can publish. Local snapshot custody, witness
+host failover. Remote invocation and checkpoint adapters acquire one expiring
+writer lease per slot and attach its fencing token to state-changing writes.
+The witness checks that token atomically with checkpoint and receipt
+publication, rejecting superseded writers. This does not replicate worker-
+local snapshots or enable multi-host recovery. See
+[REMOTE_WRITER_LEASES.md](REMOTE_WRITER_LEASES.md) for timing and clock
+assumptions. Local snapshot custody, witness
 database rollback, witness availability, client identity persistence and
 external side effects remain outside the guarantee.
 
@@ -351,7 +355,7 @@ a lost/malformed response after request transmission returns
 continues. A connection failure before sending returns a backend error. The
 remote adapter has no local fallback. The fixed-width checkpoint field encodes
 an 88-byte handle as 176 lowercase ASCII hex characters inside the mTLS
-protocol-v4 envelope; incompatible peers are rejected. The mTLS integration test checkpoints real ORAM data,
+protocol-v5 envelope; incompatible peers are rejected. The mTLS integration test checkpoints real ORAM data,
 restarts the witness process, restores and reads the actual snapshot, advances
 the checkpoint, and rejects a stale controller.
 
@@ -366,8 +370,17 @@ roll back the witness database.
 ## Trust limits
 
 The Unix socket remains a trusted local service, not a remotely authenticated
-network anchor. The mTLS witness is a separate trust domain, not a distributed
-or rollback-proof service. The remote SSE and catalog adapters detect rollback
+network anchor. The mTLS witness is a separate trust domain, not a replicated
+or rollback-proof service. Remote invocation and checkpoint clients hold a
+30-second per-slot lease, renew it every 10 seconds, and attach the current
+monotonically increasing fencing token to state-changing requests. This
+prevents a superseded worker from publishing through those adapters after
+takeover, but it does not replicate worker-local snapshots or enable safe
+multi-host recovery. Lease expiry uses the witness wall clock; a persisted
+high-water mark prevents backward movement only after later time has been
+observed and committed. Clock jumps affect availability, and restoring an old
+SQLite image rolls back lease counters and freshness state. The remote SSE and
+catalog adapters detect rollback
 of the corresponding application-side journal or catalog state, and the
 checkpoint adapter rejects stale snapshot handles, only while the
 witness operator preserves the latest committed row, protects its master key
@@ -410,8 +423,10 @@ or hot policy reload.
 
 The optional durable worker mode uses either the local Unix service or the
 remote mTLS witness for anchored checkpoint recovery and signed invocation
-receipts. Remote mode leaves snapshots on the worker host and has no
-distributed lease or witness-side file replication. This does not prove the
+receipts. Remote invocation/checkpoint mode uses a per-slot lease and fencing
+token to reject writes from a superseded worker. Remote mode leaves snapshots
+on the worker host and has no witness-side file replication, so it does not
+provide multi-host recovery. This does not prove the
 identity of a registry publisher: the runtime registry signer is ephemeral,
 and publisher key custody remains a separate concern.
 

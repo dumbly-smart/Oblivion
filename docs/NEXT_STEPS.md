@@ -1,6 +1,6 @@
 # Optional research and deployment work
 
-## Current continuation (updated 2026-12-01)
+## Current continuation (updated 2026-12-02)
 
 The selected-scope software is accepted. The requested independent ORAM
 leaf/timing replication is already represented by multiple preregistered
@@ -22,9 +22,28 @@ the verifier's first file-layout contract rejected legitimate harness
 artifacts; its raw bundle and rejection receipt are retained separately.
 
 This observer measures worker-side loopback TCP application events, not packet
-capture or remote-network arrival times. Continue with the remaining feasible
-work in the roadmap; the documented candidate is host-independent writer
-fencing before supporting multiple remote checkpoint writers.
+capture or remote-network arrival times. Its control gate remains a negative
+result for C–G evaluation; no protected-mode scores exist.
+
+**Implemented next: remote writer fencing.** Remote `TlsInvocationAnchor` and
+`TlsCheckpointAnchor` now acquire one expiring lease per slot, renew it every
+10 seconds, and carry monotonically increasing fencing tokens on writes. The
+witness checks the token in the same SQLite transaction as checkpoint/receipt
+publication. Schema and remote protocol are now v5. Focused lease, rollback,
+stale-token and mTLS tests are recorded in [implementation status](IMPLEMENTATION_STATUS.md)
+and [the lease design](REMOTE_WRITER_LEASES.md). This prevents stale remote
+anchor writes after takeover; it does not replicate worker-local snapshots or
+provide host failover. The witness database can be restored or compromised,
+and expiry still depends on wall-clock assumptions.
+
+**Next engineering dependency:** evaluate a shared authenticated snapshot
+backend and anchor references that let a replacement worker load the exact
+checkpoint named by the witness. First define storage integrity, object
+immutability, key access and failure semantics; then test two independent
+worker processes against one shared backend. Do not describe remote workers as
+supported until actual state recovery works. Witness replication, anti-rollback
+hardware and a real TEE remain deployment/hardware-dependent; SSE transaction
+composition and arbitrary external effects are not solved by the lease.
 
 ## Current focus (updated 2026-10-30)
 
@@ -368,11 +387,10 @@ the default tier. Warning-denied workspace Clippy, formatting, and whitespace
 checks passed. This Rust-only test increment did not run benchmarks or the
 Python suite.
 
-**Next:** before multiple remote workers are supported, design and test a
-host-independent writer-fencing protocol; checkpoint CAS alone rejects stale
-publication but is not a distributed lease. Keep witness rollback, snapshot
-key custody, single-operator trust, no TEE, and no arbitrary external-side-
-effect guarantee explicit. At the time of that recorded update, S11 remained
-partial; that historical entry claimed no hardware anti-rollback or backward
-privacy. The current bounded S11 status is recorded at the top of this file and
-in the requirements matrix.
+**Historical next step (superseded 2026-12-02):** this entry requested
+host-independent writer fencing. The remote anchor lease/fencing implementation
+is now recorded above and in [REMOTE_WRITER_LEASES.md](REMOTE_WRITER_LEASES.md).
+Shared snapshot custody, multi-host recovery, witness rollback resistance,
+single-operator trust, no TEE, and no arbitrary external-side-effect guarantee
+remain explicit limitations. The current bounded S11 status is in the
+requirements matrix.

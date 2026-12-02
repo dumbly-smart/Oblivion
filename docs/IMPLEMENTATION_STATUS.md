@@ -1,5 +1,39 @@
 # Implementation and evidence status
 
+## 2026-12-02: remote invocation/checkpoint writer fencing
+
+Implemented expiring per-slot writer leases for the remote
+`TlsInvocationAnchor` and `TlsCheckpointAnchor`. The witness issues a
+monotonically increasing fencing token; clients renew every 10 seconds for a
+30-second lease and attempt release on drop. Checkpoint compare-and-swap and
+atomic invocation receipt/checkpoint publication validate the holder/token
+inside the same SQLite IMMEDIATE transaction as the mutation. A stale token
+cannot publish through these adapters after takeover. The shared mTLS envelope
+and SQLite schema advanced to v5; local Unix protocol v2 is unchanged.
+
+The witness persists a wall-clock high-water mark and commits it when lease
+validation rejects an already observed expired token, preventing a later
+backward clock step from reviving that observed expiry. This does not measure
+elapsed time while the witness receives no requests. Forward jumps may expire
+leases early, backward jumps may delay expiry, and restoring an old witness
+database rolls back the token/clock state. Lease fencing applies only to remote
+checkpoint and invocation writes. It does not replicate worker-local snapshot
+files, make multi-host recovery safe, fence arbitrary external effects, or
+apply to SSE/catalog CAS, local calls, or direct database use. The witness
+remains a trusted single operator and receives the snapshot decryption handle.
+
+The serial workspace command `cargo test --locked --workspace --
+--test-threads=1` passed on this revision: 214 tests passed, 0 failed, and the
+million-operation ORAM release stress test remained intentionally ignored.
+The anchor package contributed 71 passing unit, CLI, local-service and mTLS
+tests; the remote durable worker restart/replay integration also passed in the
+24-test server pipeline suite. Formatting and warning-denied workspace
+Clippy passed after a small lint-driven request-context refactor. `git diff
+--check` passed, and a changed-Markdown scan resolved 537 relative links
+across 18 changed documentation paths. No performance benchmark or clock-fault
+deployment campaign was run. Detailed protocol, failure and clock limits are in
+[REMOTE_WRITER_LEASES.md](REMOTE_WRITER_LEASES.md).
+
 **Selected-scope acceptance:** the [serial local gate](../experiments/results/validation-20261023-serial/commands.json) passed all ten commands, including 91 core Rust tests, one reference test, 120 Python tests without skips and the million-operation oracle. [Before/after source fingerprints](../experiments/results/validation-20261023-serial/metadata.json) match: `a83d606782f63e9f5c9f8b95a3c80b299f57da30c916de670f61751e8068becc`. All three jobs in [hosted run 39971009249](https://github.com/dumbly-smart/Oblivion/actions/runs/39971009249) for `ade31d2c` passed. The selected roadmap software and empirical deliverables, local gate and hosted source gate are accepted within the documented boundaries. [PR #1](https://github.com/dumbly-smart/Oblivion/pull/1) is ready for delivery; no merge is claimed. Subsequent closing Markdown-only checks are accessible on the PR and do not create a new unfinished source requirement.
 
 ## 2026-12-01: socket-boundary final evaluation
@@ -113,7 +147,7 @@ Seven Rust crates implement encrypted Path ORAM, two-server XOR PIR, Wasmtime ex
 
 Protected execution reads eight blocks at the public 25 ms phase and commits eight at 50 ms. Guest failures discard staged mutations; uncertain backend failure can poison partially written state. At eight logical blocks an invocation emits 128 actual bucket events of 316 bytes, with O(M log N) bandwidth for public working-set M. Trusted drivers prepare encrypted responses/private instrumentation before the 100 ms publication wait. Clients prepare requests before their public epoch. Slot starts are epoch arrival plus slot × 100 ms. OS scheduling and work overruns remain visible.
 
-The current response reader timestamps completion immediately after `read_exact`, before channel handoff and later client decryption/oracle/logging. Public pipe timing and separate private client latency are not interchangeable. The default process demo remains ephemeral. Opt-in durable invocation receipts/checkpoints use the local anchor service. Persistent SSE journal recovery and runtime signed-catalog activation can use the separate mTLS witness. A standalone remote Path ORAM checkpoint adapter is also available. The 2026-10-29 runtime extension now supports local or remote mTLS for durable invocation checkpoints and receipts; remote mode sends the checkpoint secret handle to the witness and provides no distributed lease or host failover. The local anchor does not resist privileged SQLite rollback; remote freshness depends on the witness retaining its current database, and the checkpoint witness also receives snapshot decryption keys.
+The current response reader timestamps completion immediately after `read_exact`, before channel handoff and later client decryption/oracle/logging. Public pipe timing and separate private client latency are not interchangeable. The default process demo remains ephemeral. Opt-in durable invocation receipts/checkpoints use the local anchor service. Persistent SSE journal recovery and runtime signed-catalog activation can use the separate mTLS witness. A standalone remote Path ORAM checkpoint adapter is also available. At the 2026-10-29 integration point, remote invocation mode had no distributed lease or host failover; the 2026-12-02 extension now fences remote checkpoint/invocation writes but still does not provide host failover. The local anchor does not resist privileged SQLite rollback; remote freshness depends on the witness retaining its current database, and the checkpoint witness also receives snapshot decryption keys.
 
 The built-in demo's real/dummy/function schedule is public given its code, real percentage and epoch. It validates correctness/topology, not anonymity against an adversary who knows that schedule. Research datasets keep workload labels/seeds outside each declared attack input; public cadence, classes, batch size and geometry remain known. Encryption cannot hide an identity already determined by auxiliary knowledge.
 
@@ -218,7 +252,7 @@ run [40758604155](https://github.com/dumbly-smart/Oblivion/actions/runs/40758604
 passed all three jobs for this exact source commit: Rust format/Clippy/tests,
 the million-operation ORAM stress oracle, and the research analysis checks.
 
-The remote witness remains one trusted operator and database and can be rolled back or made unavailable. A versioned SHA-256 DER leaf-certificate-to-exact-slot policy now limits which slots each mTLS client may address; policy changes require restart. Per-slot quotas and rate limits remain unimplemented. The selected function remains visible to the trusted executor. The runtime now supports remote mTLS invocation anchoring. Host-independent writer fencing, witness replication and rollback resistance, and a TEE remain unfinished.
+At the October 2026 snapshot represented by this historical status entry, the remote witness remained one trusted operator/database and could be rolled back or made unavailable. This entry described the then-new certificate-slot policy and remote invocation anchoring; later work added process-local rate limiting and the 2026-12-02 per-slot writer-fencing extension documented above. The selected function remains visible to the trusted executor. Witness replication, hardware rollback resistance, shared snapshot recovery and a TEE remain unfinished.
 
 ## Optional follow-up: isolated ORAM timing
 
@@ -683,7 +717,8 @@ snapshot. New requests visibly add full-tree snapshot reads/writes; receipt
 hits skip that checkpoint work, and the anchor operator sees lookup/commit
 traffic. Snapshots currently accumulate without bound. Built-in clients still
 generate ephemeral signing keys and IDs, so cross-process retry requires an
-application to persist these values. Same-ID concurrency is not fenced,
+application to persist these values. At this historical implementation stage,
+same-ID concurrency was not fenced,
 external effects are not transactional, SQLite rollback remains possible,
 and host root can inspect state.
 
@@ -1386,10 +1421,12 @@ analysis on this exact source SHA. Concurrent run
 also passed Rust quality and analysis; its stress job was skipped due workflow
 concurrency. No performance benchmark was collected for this adapter.
 
-This adapter is not wired into the runtime worker's durable checkpoint/receipt
-configuration. Remote invocation receipts, multi-host writer fencing,
-per-slot client authorization, replicated rollback resistance and
-hardware-backed freshness remain open.
+At this 2026-10-28 point in the chronology, this adapter was not wired into the
+runtime worker's durable checkpoint/receipt configuration. Remote invocation
+receipts, multi-host writer fencing, per-slot client authorization, replicated
+rollback resistance and hardware-backed freshness then remained open. Later
+entries record runtime integration and the 2026-12-02 anchor-write fence;
+shared snapshots and multi-host recovery remain open.
 
 ## 2026-10-29: fixed-width checkpoint handle encoding
 
@@ -1457,9 +1494,11 @@ snapshot, and returns the original saved response. This also handles an older
 receipt after a later checkpoint without rolling the checkpoint backward. A
 new invocation writes the encrypted snapshot locally and asks the witness to
 atomically commit its pointer with the exact receipt. Only an ambiguous finish
-uses exact-response confirmation. Remote mode has no distributed writer
-lease: the witness CAS rejects a stale checkpoint publication but does not
-fence concurrent execution or provide multi-host recovery.
+uses exact-response confirmation. At the 2026-10-29 code revision recorded
+here, remote mode had no distributed writer lease: witness CAS rejected a
+stale checkpoint publication but did not fence concurrent execution or
+provide multi-host recovery. The 2026-12-02 lease/fence extension is described
+at the top of this document.
 
 The public storage schedule now reads the eight-block staged set at 5% of
 the class deadline and commits it at 65%, leaving more time for real ORAM work
@@ -1476,9 +1515,11 @@ confirming that the newer checkpoint and state remain intact. Configuration
 tests check partial credentials, missing state-directory configuration, and
 local/remote conflicts. The witness receives the plaintext checkpoint handle,
 which contains the snapshot key, and can distinguish receipt hits from misses.
-Snapshot files remain on the worker host. There is no multi-host fencing,
-witness replication, witness rollback protection, snapshot file replication,
-or arbitrary external-side-effect atomicity.
+At this historical integration stage, snapshot files remained on the worker
+host and there was no multi-host fencing, witness replication, witness
+rollback protection, snapshot file replication, or arbitrary external-side-
+effect atomicity. Remote anchor-write fencing was added on 2026-12-02; the
+snapshot and remaining witness limitations still apply.
 
 Verification on code commit `7bee2666`: the serial whole-workspace command
 `cargo test --locked --workspace -- --test-threads=1` passed 187 tests with one

@@ -23,7 +23,7 @@ Updated 2026-12-01. This index points to technical reports and retained outputs.
 | Path ORAM construction and attack diagnostics | [ORAM leaf/timing](docs/ORAM_LEAF_TIMING.md), [trace validation](docs/TRACE_VALIDATION.md), [geometry/stash](docs/GEOMETRY_EVALUATION.md) |
 | Checkpoint API, crash ordering, cryptographic and freshness limits | [Storage recovery](docs/STORAGE_RECOVERY.md), [anchor service and remote checkpoint adapter](docs/ANCHOR_SERVICE.md) |
 | Local SQLite anchor and socket interface | [Anchor service](docs/ANCHOR_SERVICE.md) |
-| Independent mTLS witness scope and freshness limits | [Witness design](docs/ANCHOR_FRESHNESS_DESIGN.md), [anchor service](docs/ANCHOR_SERVICE.md), [threat model](docs/THREAT_MODEL.md) |
+| Independent mTLS witness scope, writer lease/fencing and freshness limits | [Witness design](docs/ANCHOR_FRESHNESS_DESIGN.md), [anchor service](docs/ANCHOR_SERVICE.md), [remote writer leases](docs/REMOTE_WRITER_LEASES.md), [threat model](docs/THREAT_MODEL.md) |
 | Durable invocation, local/remote anchor selection, and receipt replay | [Invocation durability and remote mTLS operation](docs/INVOCATION_DURABILITY.md), [runtime anchor design](docs/ANCHOR_SERVICE.md), [runtime integration test](docs/IMPLEMENTATION_STATUS.md) |
 | Signed catalog wire and offline provisioning | [Registry records](docs/REGISTRY.md), [external registry](docs/EXTERNAL_REGISTRY.md), [registry activation](docs/REGISTRY_ACTIVATION.md) |
 | Two-server XOR PIR and authenticated transport | [PIR transport](docs/PIR_TRANSPORT.md), [SimplePIR comparison](docs/SIMPLEPIR_REFERENCE.md), [100k correctness](docs/SIMPLEPIR_100K.md), [square-root PIR](docs/SQRT_PIR.md) |

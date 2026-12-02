@@ -19,7 +19,38 @@ The header is AEAD associated data. Nonce = slot u32 || epoch u64, derived rathe
 
 The demo uses distinct fresh roots for the client/executor channel and each PIR link. Its protected PIR query payload pads the one-byte vector for five records to 128 bytes; its answer is one 160-byte signed registry record. This transport is deliberately limited to the demo registry. Generic large-database PIR remains a separate interface.
 
-Invocation payload v2: real flag at 0, registry index u32 at 1..5, input[64] at 5..69, invocation ID[16] at 69..85, Ed25519 public key[32] at 85..117, signature[64] at 117..181, and 11 reserved zero bytes at 181..192. The signature authenticates a domain-separated SHA-256 digest over payload bytes 0..69 and the endpoint slot. The worker validates it after channel AEAD authentication; invalid signatures, noncanonical reserved bytes, or a mismatched slot make the request invalid and force the fixed-shape cover path. When the optional local anchor is configured, a valid identity is used to look up a receipt before execution and atomically commit a new encrypted whole-store checkpoint with the fixed 192-byte response payload. A receipt hit runs the reserved cover function and returns the stored response. New invocations require a stable client key and ID to retry across process restarts; the built-in demo currently generates ephemeral identities per run. Same-ID concurrency is not fenced, non-ORAM side effects are not transactional, and SQLite rollback remains possible. The worker discovers the registry index through PIR after epoch release and compares the full recovered record with its locally pinned, startup-verified catalog. A registry record is 160 bytes: id u32, version u64, module digest[32], location digest[32], resource class u8, 19 reserved zero bytes, and an Ed25519 signature[64]. The demo's module-location digest is a synthetic embedded-module descriptor. All five modules are preloaded from trusted bundled sources; external publication and signer identity are not implemented.
+Invocation payload v2: real flag at 0, registry index u32 at 1..5, input[64] at 5..69, invocation ID[16] at 69..85, Ed25519 public key[32] at 85..117, signature[64] at 117..181, and 11 reserved zero bytes at 181..192. The signature authenticates a domain-separated SHA-256 digest over payload bytes 0..69 and the endpoint slot. The worker validates it after channel AEAD authentication; invalid signatures, noncanonical reserved bytes, or a mismatched slot make the request invalid and force the fixed-shape cover path. When the optional local anchor is configured, a valid identity is used to look up a receipt before execution and atomically commit a new encrypted whole-store checkpoint with the fixed 192-byte response payload. A receipt hit runs the reserved cover function and returns the stored response. New invocations require a stable client key and ID to retry across process restarts; the built-in demo currently generates ephemeral identities per run. Remote invocation mutations carry the witness lease fence; the local client API uses its per-slot process lock. The lease fences anchor publication only and does not make non-ORAM side effects transactional. Restoring SQLite state can roll back freshness. The worker discovers the registry index through PIR after epoch release and compares the full recovered record with its locally pinned, startup-verified catalog. A registry record is 160 bytes: id u32, version u64, module digest[32], location digest[32], resource class u8, 19 reserved zero bytes, and an Ed25519 signature[64]. The demo's module-location digest is a synthetic embedded-module descriptor. All five modules are preloaded from trusted bundled sources; external publication and signer identity are not implemented.
+
+## Remote anchor protocol v5
+
+The mTLS anchor service uses bounded, length-prefixed JSON frames. Protocol v5
+is required by every current remote adapter; v4 and older envelopes fail
+closed. The local Unix anchor remains protocol v2. Remote checkpoint and
+invocation adapters acquire a per-slot writer lease before they are
+constructed. The witness returns a 20-digit zero-padded positive fencing
+token; the client also generates a fresh 16-byte holder ID using OS
+cryptographic randomness. Both are sent only inside the authenticated TLS
+request. The lease lasts 30 seconds and the client renews it every 10 seconds.
+Drop attempts an authenticated release; a crashed client leaves the row until
+expiry.
+
+Each checkpoint compare-and-swap and atomic invocation receipt/checkpoint
+commit includes the holder ID and fencing token. The witness verifies that
+the same holder and token are still current and unexpired inside the same
+SQLite IMMEDIATE transaction as the state mutation. Lease expiry/takeover
+increments the token, so a delayed prior writer cannot publish after takeover.
+Remote SSE journal and registry catalog CAS still use their existing
+generation/version checks and do not acquire this lease. A lost mutation reply
+remains indeterminate and is not blindly retried.
+
+The schema is version 5. The writer lease table stores per-slot holder, token
+and expiry. A separate witness-clock row stores the greatest time observed by
+a lease operation. When an operation observes an expired token, its clock
+high-water update is committed even though the write is rejected. This avoids
+reviving an expiry already observed by the witness after a backward clock
+step. It cannot account for time while no request reaches the witness; wall
+clock jumps affect availability, and restoring an old SQLite image rolls back
+the clock and token counters. See [remote lease scope and assumptions](REMOTE_WRITER_LEASES.md).
 
 ## Secure PIR worker database bootstrap v1
 

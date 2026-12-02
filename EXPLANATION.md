@@ -134,9 +134,75 @@ A root operator who restores an older SQLite database can roll back the catalog 
 
 ### 5.3 Independent mTLS witness for SSE, runtime catalog activation, and ORAM checkpoints
 
-`oblivion-anchor-remote` is a separate synchronous TCP service backed by SQLite. It exposes persistent SSE journal-head load/CAS, digest-bound signed-registry catalog activation, standalone Path ORAM checkpoint load/CAS, and atomic runtime invocation receipt/checkpoint commits. It requires mutual TLS: the client authenticates the witness through its configured CA roots, and the witness verifies the client's certificate against its own configured client CA. Every remote request and response envelope uses protocol version 4; older peers fail closed. The local Unix anchor protocol has its own version and is unchanged. Frames remain capped at 512 KiB, with a five-second TCP connect timeout and an absolute five-second TLS/frame I/O deadline shared by reads and writes after connect/accept. Byte trickling cannot reset that I/O budget. Rustls performs the TLS cryptography; there is no custom handshake or plaintext fallback. Four fixed workers process TLS and frames concurrently, with a bounded queue for sixteen accepted connections; queue time counts toward the absolute I/O deadline. SQLite requests remain serialized through one database connection. Full queues close accepted sockets, and four slow peers can occupy all workers until their deadlines. The server uses atomic SQLite transactions. If a mutation reply is lost or malformed after sending, the result is indeterminate because the update may have committed; the invocation adapter follows that with exact-response confirmation. Pre-send connection failure is a definite backend error. No operation silently falls back to the local anchor.
+`oblivion-anchor-remote` is a separate synchronous TCP service backed by SQLite. It exposes persistent SSE journal-head load/CAS, digest-bound signed-registry catalog activation, standalone Path ORAM checkpoint load/CAS, and atomic runtime invocation receipt/checkpoint commits. It requires mutual TLS: the client authenticates the witness through its configured CA roots, and the witness verifies the client's certificate against its own configured client CA. Every remote request and response envelope uses protocol version 5; v4 and older peers fail closed. The local Unix anchor protocol has its own version and is unchanged. Frames remain capped at 512 KiB, with a five-second TCP connect timeout and an absolute five-second TLS/frame I/O deadline shared by reads and writes after connect/accept. Byte trickling cannot reset that I/O budget. Rustls performs the TLS cryptography; there is no custom handshake or plaintext fallback. Four fixed workers process TLS and frames concurrently, with a bounded queue for sixteen accepted connections; queue time counts toward the absolute I/O deadline. SQLite requests remain serialized through one database connection. Full queues close accepted sockets, and four slow peers can occupy all workers until their deadlines. The server uses atomic SQLite transactions. If a mutation reply is lost or malformed after sending, the result is indeterminate because the update may have committed; the invocation adapter follows that with exact-response confirmation. Pre-send connection failure is a definite backend error. No operation silently falls back to the local anchor.
 
 The witness must be administered independently from the application host. Under that assumption, the mTLS SSE adapter can reject an old local encrypted-journal snapshot because its head generation/digest differs from the witness's newest head. The runtime worker can construct `TlsRegistryCatalogAnchor` from explicit environment settings and activate its verified catalog version/digest through CAS before readiness. Local Unix and remote mTLS catalog settings are mutually exclusive; all six remote settings must be present, and manifest plus pinned publisher key are still required. The witness operator sees the configured slot and catalog version/digest, along with operation times. A network observer sees peer endpoints, connection timing, and approximate TLS sizes, but not those fields inside the encrypted TLS payload. A client that cannot reach the witness fails closed; there is no local fallback or automatic mutation retry.
+
+#### 5.3.1 Remote writer lease and fencing
+
+The lease exists because a checkpoint generation compare-and-swap alone allows
+two workers to load the same checkpoint and execute concurrently. CAS will
+stop one of them at publication, but it does not give the witness an explicit
+current-writer identity or prevent a stale process from attempting later
+writes. The remote invocation and standalone checkpoint adapters now acquire
+exclusive publication authority for their configured slot when constructed.
+
+The client makes a fresh 16-byte holder ID using `OsRng`; the witness returns
+a positive integer fencing token. On the wire, holder IDs are 32 lowercase
+hexadecimal characters and tokens are 20 decimal digits padded with leading
+zeroes. These fields are inside TLS. The witness also validates the mTLS
+certificate chain and exact certificate-to-slot policy; the token is not a
+secret or an authentication credential.
+
+The witness stores one lease row per slot: holder ID, token, and absolute
+expiry in milliseconds. A new slot starts at token 1. A different holder is
+rejected while the current expiry is later than the witness's effective time.
+The same holder may repeat acquisition idempotently and keep its token. When
+the row is expired or released, takeover increments its token before storing
+the new holder. That increment is the fencing operation: even if an old
+process continues running, every later state mutation carrying the old token
+fails.
+
+The lease duration is 30 seconds. A named background thread renews every 10
+seconds using the existing five-second remote I/O deadline. A definite
+`WriterLeaseLost` response marks the guard lost immediately; transient
+transport errors get another attempt while the guard's monotonic local
+deadline remains. If it reaches that deadline without a successful renewal,
+the client fails closed and does not acquire a replacement token, because its
+in-memory ORAM controller may no longer match the current checkpoint. A
+restart must reload state. Normal drop stops and joins the renewal thread,
+which then attempts release. A process crash cannot run drop, so the lease
+stays unavailable until expiry.
+
+`TlsCheckpointAnchor::compare_and_swap` and `TlsInvocationAnchor::commit`
+include the holder and token. The service checks them inside the same SQLite
+IMMEDIATE transaction that checks checkpoint generation and writes the next
+checkpoint/receipt. The invocation receipt and checkpoint therefore still
+commit atomically. A lost response remains indeterminate; the protocol does
+not blindly resend a mutation. Read-only receipt lookup and confirmation do
+not mutate state, but these adapter objects hold a lease because they can also
+publish writes. Remote SSE journal and catalog CAS do not use the writer lease;
+their own generation/version checks are unchanged.
+
+SQLite schema v5 adds `writer_lease` and a one-row `witness_clock` high-water
+table. Each lease transaction uses `max(system wall clock, last persisted
+time)`. If it observes an expired or stale lease, the request is rejected but
+the transaction still commits that observed clock high-water. Otherwise an
+operator could advance the clock until expiry, trigger a rejection, roll the
+clock backward, and make the same lease look valid again. This mechanism
+cannot count time while no request reaches the witness. A forward jump can
+expire a lease early; a backward jump can delay expiry until the clock catches
+up. Restoring an old SQLite database resets both clock and fencing history.
+There is no hardware monotonic counter, replicated witness, shared snapshot
+store, or protection from a malicious witness operator.
+
+The lease fences writes to witness state only. Snapshot files remain under
+each worker's local state directory. A replacement host cannot recover the
+checkpoint unless it can read the exact authenticated snapshot referenced by
+the witness. The lease also cannot roll back arbitrary guest or host side
+effects, fence direct database calls, or coordinate SSE's remote storage
+transaction. These boundaries are specified in
+[docs/REMOTE_WRITER_LEASES.md](docs/REMOTE_WRITER_LEASES.md).
 
 Before a request reaches SQLite, the witness checks the authenticated
 certificate's configured slot grant and consumes one token from that
@@ -160,7 +226,7 @@ discard fractional refill. The bucket never grows beyond burst. The default is
 100 tokens per second with burst 200. The remote binary can override rate,
 interval in milliseconds, and burst only when all three
 `OBLIVION_ANCHOR_RATE_*` variables are set. A rejected request receives a
-version-4 `rate_limited` response before any database handler runs. SSE and
+version-5 `rate_limited` response before any database handler runs. SSE and
 catalog clients surface a typed anchor error; the checkpoint adapter reports
 a definite backend rejection because that request was not dispatched.
 
@@ -198,13 +264,13 @@ silently turns the same startup into a local or unanchored activation.
 
 This is a single trusted witness, not a quorum protocol, hardware monotonic counter, or replicated register. A witness administrator who rolls back its own SQLite database can roll back the freshness head. The client and witness certificates, private keys, CA provisioning, witness code, operator, and durable witness database are trusted. The checkpoint adapter expands this trust: its 88-byte handle contains the snapshot decryption key, so the witness can decrypt any snapshot it can access. Runtime invocation requests also disclose their signed identities, exact saved response, current checkpoint handle, and slot to the witness. The witness sees plaintext during load, finish, and confirmation. After validating the certificate chain, the witness checks a versioned policy mapping the SHA-256 fingerprint of the DER leaf certificate to explicit slots. Policy files are loaded once at startup; changes and revocation require a restart. A certificate can issue requests up to its per-process certificate/slot token bucket; the default is 100 requests per second with burst 200, and bucket state resets on restart. The worker pool limits simultaneous TLS/frame handlers to four with sixteen queued connections, but does not limit TCP accepts, handshakes, or distributed quotas. Runtime invocation anchoring is opt-in, and uses the same witness trust model. Full protocol and failure details are in [docs/ANCHOR_SERVICE.md](docs/ANCHOR_SERVICE.md) and [the design record](docs/ANCHOR_FRESHNESS_DESIGN.md).
 
-At the wire level, checkpoint load is a request containing the configured slot and returns either no record or a snapshot ID plus handle. Compare-and-swap sends the slot, the caller's expected current generation (or `null` for an empty slot), a snapshot ID, and the 88-byte logical handle encoded as exactly 176 lowercase ASCII hex characters. This makes wire length independent of the key/digest byte values. The remote server decodes and validates the handle, rebuilds a `CheckpointAnchorRecord`, which derives its generation from the trusted handle, then delegates atomicity and consecutive-generation checks to the existing SQLite-backed `CheckpointSlot`. A success returns `updated`; a stale generation returns `conflict`. A server-side uncertain commit returns `commit_indeterminate`. If the client connected and began transmitting but cannot validate the reply, it reports `AnchorCommitUnknown` so Path ORAM requires recovery/reconciliation; if TCP connection fails before sending, it reports a definite backend failure. The client does not retry or fall back. Four fixed workers handle TLS/frame work concurrently with a bounded queue of sixteen accepted sockets; database operations remain serialized. This improves behavior against one stalled connection, but is not a capacity or multi-host availability result. The 512 KiB cap, five-second connect timeout, absolute five-second TLS/frame deadline, strict JSON fields, and mutual TLS apply to this operation as they do to the other remote anchor operations. Application-owned JSON frames and secret-handle hex strings are zeroized on drop, but this does not erase copies that rustls, allocators, the kernel, or crash reporting may keep.
+At the wire level, checkpoint load is a request containing the configured slot and returns either no record or a snapshot ID plus handle. Compare-and-swap sends the slot, current holder ID and fencing token, the caller's expected current generation (or `null` for an empty slot), a snapshot ID, and the 88-byte logical handle encoded as exactly 176 lowercase ASCII hex characters. This makes wire length independent of the key/digest byte values. The remote server decodes and validates the handle, rebuilds a `CheckpointAnchorRecord`, which derives its generation from the trusted handle, then validates the current lease and delegates atomicity and consecutive-generation checks to the existing SQLite-backed `CheckpointSlot`. A success returns `updated`; a stale generation or fence returns `conflict`. A server-side uncertain commit returns `commit_indeterminate`. If the client connected and began transmitting but cannot validate the reply, it reports `AnchorCommitUnknown` so Path ORAM requires recovery/reconciliation; if TCP connection fails before sending, it reports a definite backend failure. The client does not retry or fall back. Four fixed workers handle TLS/frame work concurrently with a bounded queue of sixteen accepted sockets; database operations remain serialized. This improves behavior against one stalled connection, but is not a capacity or multi-host availability result. The 512 KiB cap, five-second connect timeout, absolute five-second TLS/frame deadline, strict JSON fields, and mutual TLS apply to this operation as they do to the other remote anchor operations. Application-owned JSON frames and secret-handle hex strings are zeroized on drop, but this does not erase copies that rustls, allocators, the kernel, or crash reporting may keep.
 
 ### 5.4 Optional durable invocation receipts
 
 When durable anchor settings are used, a valid stable client identity and invocation ID are checked for an earlier receipt. A repeated canonical request can receive its original fixed response through the reserved cover path; a new request can atomically associate a fixed-size response with a new full-store checkpoint. Local mode uses the Unix SQLite service. Remote mode uses the mTLS witness and keeps snapshot files in the executor's local `OBLIVION_ANCHOR_STATE_DIR`. Both can recover state and receipt behavior after an ordinary worker process restart.
 
-The built-in demo generates per-run client IDs and signing keys. An application that wants retries across process restarts must persist and safely provision the same identity/key and canonical request. Same-ID concurrent requests are not a distributed lease: atomic checkpoint CAS allows only a writer based on the current generation to publish, and stale writers fail closed. Execution is not exactly-once for future external side effects. A local SQLite rollback breaks local freshness; restoring the remote witness database breaks remote freshness. Full checkpoints are visible maintenance work. These details are not a claim that the default in-memory demo is durable.
+The built-in demo generates per-run client IDs and signing keys. An application that wants retries across process restarts must persist and safely provision the same identity/key and canonical request. Remote checkpoint/receipt publication is fenced by the witness lease; local mode relies on its same-host lock and CAS. This does not make execution exactly-once for external side effects. A local SQLite rollback breaks local freshness; restoring the remote witness database breaks remote freshness and fencing. Full checkpoints are visible maintenance work. These details are not a claim that the default in-memory demo is durable.
 
 ### 5.5 Remote runtime invocation settings
 
@@ -541,7 +607,7 @@ The preregistration must be read before any re-run. The original output director
 - **Positive control:** deliberately leaky setting in which the evaluated attack should recover the target above the declared baseline.
 - **Preregistration:** frozen workload, attacker, split, metric, controls and analysis written before collection.
 - **SSE:** searchable symmetric encryption; the server sees ciphertext/index activity and some declared leakage while the client keeps search keys/state.
-- **Trusted anchor:** independently trusted state used to select the newest durable checkpoint/version. The local SQLite service is not resistant to privileged rollback. The standalone mTLS witness supports SSE journal, registry catalog, and ORAM checkpoint state only while its separate operator preserves its SQLite state; checkpoint handles include snapshot keys, so the witness is trusted with checkpoint confidentiality. It is not replicated or hardware-backed.
+- **Trusted anchor:** independently trusted state used to select the newest durable checkpoint/version. The local SQLite service is not resistant to privileged rollback. The standalone mTLS witness supports SSE journal, registry catalog, and ORAM checkpoint state only while its separate operator preserves its SQLite state; remote invocation/checkpoint mutations are fenced by per-slot leases, while SSE/catalog remain generation/version CAS operations. Checkpoint handles include snapshot keys, so the witness is trusted with checkpoint confidentiality. It is not replicated or hardware-backed and does not provide shared snapshot recovery.
 - **Trusted executor:** a role and assumption in this project threat model, not a claim that the current Rust process is hardware protected.
 
 ## 13. How the repository fits together

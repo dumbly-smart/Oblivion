@@ -1,15 +1,25 @@
 # Project progress snapshot
 
-**Updated:** 2026-12-01. The socket study was independently verified as a
-control-only stop on source commit `54ad771ba`. Across 30 trials, plaintext A
-scored AUC 1.000000 [1.000000, 1.000000]; encrypt-only B scored 0.566146
-[0.516667, 0.616146]. B's interval lower endpoint is above chance, but its
-mean missed the frozen 0.70 positive-control threshold. The runner therefore
-withheld C–G. The first capture was excluded after a verifier artifact-layout
-bug; both attempts and the exclusion are retained. The complete source
-validator for the fix passed all 10 commands, including 316 Python tests and
-the million-operation ORAM stress test. Continue with other feasible roadmap
-items; do not weaken this study's preregistered gate.
+**Updated:** 2026-12-02. Remote invocation and checkpoint anchors now use
+per-slot expiring writer leases and monotonically increasing fencing tokens.
+The witness checks each token in the same transaction as checkpoint/receipt
+publication. Protocol and SQLite schema are v5; local Unix protocol v2 is
+unchanged. The serial workspace suite passed (214 passed, 0 failed, 1 ignored),
+as did formatting and warning-denied workspace Clippy. A restart integration
+test releases its writer-capable inspection adapter before starting the next
+worker. Leases fence anchor writes but do not share worker-local snapshots or
+make multi-host recovery safe. See [remote lease details](docs/REMOTE_WRITER_LEASES.md).
+
+The socket study remains an independently verified control-only stop on
+source commit `54ad771ba`. Across 30 trials, plaintext A scored AUC 1.000000
+[1.000000, 1.000000]; encrypt-only B scored 0.566146 [0.516667, 0.616146].
+B's interval lower endpoint is above chance, but its mean missed the frozen
+0.70 positive-control threshold. The runner therefore withheld C–G. The first
+capture was excluded after a verifier artifact-layout bug; both attempts and
+the exclusion are retained. The complete source validator for that fix
+passed all 10 commands, including 316 Python tests and the million-operation
+ORAM stress test. Continue with other feasible roadmap items; do not weaken
+this study's preregistered gate.
 
 Historical status follows. Rust runtime source at the selected-scope gate was
 `24ded25d` on
