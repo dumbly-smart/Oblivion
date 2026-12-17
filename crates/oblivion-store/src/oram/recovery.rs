@@ -148,6 +148,14 @@ impl<B: Backend> PathOram<B> {
     /// Success means file and containing directory fsync completed; the caller
     /// must then durably publish the returned handle in external trusted storage.
     pub fn checkpoint(&mut self, path: impl AsRef<Path>) -> Result<TrustedCheckpoint, Error> {
+        self.publish_checkpoint(path.as_ref(), Publication::Replace)
+    }
+
+    fn publish_checkpoint(
+        &mut self,
+        path: &Path,
+        publication: Publication,
+    ) -> Result<TrustedCheckpoint, Error> {
         if self.poisoned {
             return Err(Error::Poisoned);
         }
@@ -179,7 +187,7 @@ impl<B: Backend> PathOram<B> {
         digest.update(header);
         digest.update(plain.as_slice());
         let digest = digest.finalize().into();
-        atomic_publish(path.as_ref(), &header, &plain)?;
+        atomic_publish(path, &header, &plain, publication)?;
         self.checkpoint_generation = generation;
         Ok(TrustedCheckpoint {
             generation,
@@ -190,7 +198,8 @@ impl<B: Backend> PathOram<B> {
     }
 
     /// Publish a checkpoint through an external trusted freshness anchor.
-    /// `path` must be a new, immutable snapshot path for each generation. A
+    /// `path` must be a new, immutable snapshot path for each generation.
+    /// Publication requires hard links and never replaces an existing path. A
     /// failed compare-and-swap can leave an unanchored snapshot at that path;
     /// it is safe to discard. The adapter must provide an atomic durable CAS.
     /// This method does not make an untrusted filesystem rollback resistant.
@@ -214,7 +223,7 @@ impl<B: Backend> PathOram<B> {
             return Err(Error::AnchorConflict);
         }
 
-        let checkpoint = self.checkpoint(path)?;
+        let checkpoint = self.publish_checkpoint(path.as_ref(), Publication::CreateNew)?;
         let handle = checkpoint.to_secret_bytes();
         let next_record = CheckpointAnchorRecord::new(snapshot_id, handle.as_ref())?;
         if let Err(error) = anchor.compare_and_swap(expected, next_record) {
@@ -500,7 +509,18 @@ impl Drop for Temporary {
         }
     }
 }
-fn atomic_publish(path: &Path, header: &[u8], body: &[u8]) -> Result<(), Error> {
+
+enum Publication {
+    Replace,
+    CreateNew,
+}
+
+fn atomic_publish(
+    path: &Path,
+    header: &[u8],
+    body: &[u8],
+    publication: Publication,
+) -> Result<(), Error> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -528,7 +548,15 @@ fn atomic_publish(path: &Path, header: &[u8], body: &[u8]) -> Result<(), Error> 
     file.write_all(body).map_err(io_error)?;
     file.sync_all().map_err(io_error)?;
     drop(file);
-    fs::rename(&guard.path, path).map_err(io_error)?;
+    match publication {
+        Publication::Replace => fs::rename(&guard.path, path).map_err(io_error)?,
+        Publication::CreateNew => {
+            // Install the fully synced file only if the destination is unused.
+            // An existence check followed by rename would race another writer.
+            fs::hard_link(&guard.path, path).map_err(io_error)?;
+            fs::remove_file(&guard.path).map_err(io_error)?;
+        }
+    }
     guard.published = true;
     File::open(parent)
         .and_then(|f| f.sync_all())

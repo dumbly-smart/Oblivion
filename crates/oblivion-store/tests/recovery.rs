@@ -218,6 +218,22 @@ fn checkpoint_anchor_rejects_a_stale_writer_and_advances_atomically() {
         .unwrap();
     assert_eq!(first.generation(), 1);
 
+    // A fresh ID cannot make a reused path safe. The committed image must
+    // remain recoverable even if the next CAS would reject the new writer.
+    anchor.fail_next = true;
+    let collision =
+        current.checkpoint_anchored(directory.path("snapshot-1"), "snapshot-2", &mut anchor);
+    assert!(collision.is_err());
+    PathOram::restore(
+        directory.path("snapshot-1"),
+        &first,
+        MemoryBackend::default(),
+    )
+    .expect("a conflicting publication must not replace the committed snapshot");
+    assert!(anchor.fail_next, "path collision must precede anchor CAS");
+    anchor.fail_next = false;
+    assert_eq!(std::fs::read_dir(&directory.0).unwrap().count(), 1);
+
     assert!(matches!(
         stale.checkpoint_anchored(
             directory.path("stale-snapshot"),

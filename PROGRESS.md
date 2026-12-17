@@ -10,6 +10,23 @@ test releases its writer-capable inspection adapter before starting the next
 worker. Leases fence anchor writes but do not share worker-local snapshots or
 make multi-host recovery safe. See [remote lease details](docs/REMOTE_WRITER_LEASES.md).
 
+### Hosted checks and remaining work
+
+- `04c4463f` (runtime `3ce3ff6f`): [push CI](https://github.com/dumbly-smart/Oblivion/actions/runs/46925910450)
+  passed Rust, analysis and stress. [PR CI](https://github.com/dumbly-smart/Oblivion/actions/runs/46928393508)
+  passed Rust and analysis. Stress is push-only, not a third PR pass.
+- `3217b9c7` (2026-12-01): [push CI](https://github.com/dumbly-smart/Oblivion/actions/runs/46688847754)
+  failed during `python -m unittest discover -s research/tests`. Rust and
+  stress passed. [PR CI](https://github.com/dumbly-smart/Oblivion/actions/runs/46688889768)
+  passed Rust and analysis. The cause of the push failure is unknown.
+
+[Run the local checks](README.md#run-the-full-local-checks) on a new revision.
+Before claiming failover, two independent workers must demonstrate recovery
+of the exact authenticated snapshot named by the witness. See
+[next steps](docs/NEXT_STEPS.md).
+
+### Socket study
+
 The socket study remains an independently verified control-only stop on
 source commit `54ad771ba`. Across 30 trials, plaintext A scored AUC 1.000000
 [1.000000, 1.000000]; encrypt-only B scored 0.566146 [0.516667, 0.616146].
@@ -21,7 +38,9 @@ passed all 10 commands, including 316 Python tests and the million-operation
 ORAM stress test. Continue with other feasible roadmap items; do not weaken
 this study's preregistered gate.
 
-Historical status follows. Rust runtime source at the selected-scope gate was
+## Historical results
+
+Rust runtime source at the selected-scope gate was
 `24ded25d` on
 `codex/oblivion-research-platform`; the rank-64 study ran at `e7813b99`, and
 the independent bundle verifier/tests were added in `d5d90054`. The frequency
@@ -30,7 +49,7 @@ The study protocol/config was frozen in `d5847766` before collection. The chrono
 [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md), and the full
 requirement audit is [docs/REQUIREMENTS_MATRIX.md](docs/REQUIREMENTS_MATRIX.md).
 
-## Current state
+### Implementation at the selected-scope gate
 
 Oblivion is a functioning local Rust research prototype. It integrates a
 fixed-shape epoch path, two-server XOR PIR, bounded Wasmtime execution, staged
@@ -39,7 +58,7 @@ local or remote durability. This does not complete every extension in the
 fourteen-week roadmap and does not make the system production-safe. Processes
 and Wasmtime simulate a trusted-executor boundary; neither is a hardware TEE.
 
-The latest Rust runtime change bounds concurrent remote mTLS connection handling:
+The runtime change at `24ded25d` bounds concurrent remote mTLS connection handling:
 four fixed TLS/frame workers share a queue capped at sixteen accepted sockets,
 with a five-second I/O deadline that includes queue wait. SQLite operations
 remain serialized through one connection. A full queue closes the newly
@@ -68,7 +87,7 @@ file hashes. The full Python suite passed 272 tests with four existing skips;
 the release harness built. Both studies use the local in-process observer,
 not real network arrival times. See the [follow-up report](docs/INVOCATION_CONTEXT_ATTACK_20261030.md).
 
-## Loopback transport implementation
+### Loopback transport implementation
 
 The A–G component harness now has a separate `system-tcp` path that runs each
 mode/session through a fresh worker process over loopback TCP. Its bounded
@@ -86,7 +105,7 @@ No new attack result is claimed for these traces.
 See [the protocol](docs/PROTOCOL.md), [the architecture](docs/ARCHITECTURE.md),
 and [next steps](docs/NEXT_STEPS.md).
 
-## Latest measurement
+### Measurement
 
 The latest completed independent ORAM leaf/timing study is the preregistered
 2026-10-30 rank-64 Zipf/Markov replication. Plaintext and encrypt-only controls
@@ -128,7 +147,7 @@ application-level encrypted journal-byte amplification ranged from 84.037× to
 244.754×. This is not SQLite/WAL or physical storage write amplification; see
 [the result report](docs/SSE_JOURNAL_BENCHMARK_20261028_RESULT.md).
 
-## Verification status
+### Verification status
 
 For unchanged Rust source `24ded25d`, `cargo fmt --all --check`,
 `cargo clippy --locked --workspace --all-targets -- -D warnings`, and a fresh
@@ -159,7 +178,7 @@ four skips, including six focused tests for that verifier. Earlier gate
 results remain valid only for their recorded revisions. See the per-commit evidence in
 [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md).
 
-## Latest ORAM study
+### ORAM study
 
 The rank-64 Zipf/Markov handler-timing study completed after the preregistration
 and configuration were committed in `d5847766`:
@@ -179,7 +198,7 @@ hashes. The output is immutable; a reproduction requires a new preregistered
 seed and directory. The next active experiment should measure a separate
 externally visible request/response boundary under a frozen protocol.
 
-## Implemented components
+### Implemented components
 
 - `oblivion-store`: Path ORAM with fixed encrypted buckets, memory and bounded
   file backends, trusted map/stash state, freshness checks, checkpoints, and a
@@ -200,11 +219,11 @@ externally visible request/response boundary under a frozen protocol.
   positive-control attacks, trial-level analysis, reproducible reports, and
   an autoscaling simulator rather than a production scaler.
 
-## Remaining work in the active sequence
+### Earlier work plan
 
 1. Preserve the historical 100 ms pipeline timeout record for source
    `24ded25d`; its original host-specific cause is not established. A separate
-   current-head mixed-function test failure was traced to its three-client
+   mixed-function test failure was traced to its three-client
    correctness workload occasionally crossing the default 100 ms runtime
    deadline. That test now requests 250 ms explicitly; the production default,
    runtime deadline behavior, and retry policy are unchanged.

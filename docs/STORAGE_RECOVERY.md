@@ -21,8 +21,9 @@ handle from independently protected trusted storage.
   controller, publishes a checkpoint, then asks the adapter to atomically
   compare-and-swap the opaque snapshot identifier and new secret handle. IDs
   use only ASCII letters, digits, `.`, `_` and `-`. Use a new immutable snapshot
-  path and matching ID for each generation. A failed
-  definite CAS leaves an unanchored snapshot that can be discarded; the live
+  path and matching ID for each generation. An existing destination causes
+  publication to fail before CAS, without replacing its contents. A definite
+  CAS rejection leaves an unanchored snapshot that can be discarded; the live
   controller generation remains retryable. The `CheckpointAnchor` trait is an
   integration contract, not an anchor implementation. Its backend must provide
   durable rollback-resistant secret storage, per-store identity binding, and
@@ -76,12 +77,15 @@ snapshots while retaining keys/counters is outside this model.
 
 ## Publication and crash ordering
 
-Checkpoint publication writes a randomly named temporary file in the target
-directory, calls file `fsync`, renames it onto the requested path, then calls
-containing-directory `fsync`. Temporary files are removed on errors before
-rename. On Unix they are created with mode 0600. Filesystem support for durable
-rename and file/directory synchronization is required. This is a local file
-protocol, not a transaction across an external trusted anchor service.
+Both methods write a randomly named temporary file in the target directory
+(mode 0600 on Unix) and call file `fsync`. Plain `checkpoint` uses rename and
+can replace an existing file. `checkpoint_anchored` instead hard-links the
+synced file to the new path, then removes the temporary name. This requires a
+filesystem that supports hard links; there is no fallback to replacement.
+Both methods call containing-directory `fsync` before returning a handle or
+attempting anchor CAS. A failure after the link can leave an unanchored file;
+use a fresh path on retry. This is a local file protocol, not a transaction
+across an external trusted anchor service.
 
 An application that needs to acknowledge durable operations must implement this
 ordering (the anchored helper covers only snapshot/handle publication):

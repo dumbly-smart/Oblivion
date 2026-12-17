@@ -2,7 +2,13 @@
 
 An experimental privacy-preserving serverless research prototype in Rust. Oblivion combines private registry lookup, oblivious state, bounded WebAssembly execution and scheduled cover traffic, and measures the leakage that remains.
 
-**Status, 2026-10-30:** the selected process pipeline and later component/evaluation artifacts are implemented and mapped in the [completion audit](docs/COMPLETION_AUDIT.md). Optional signed invocation receipts and checkpoint recovery integrate with the worker through either a local Unix anchor or a separately administered mTLS witness. Runtime restart/replay and retained ORAM state are exercised through the actual witness. The latest remote witness change adds bounded TLS/frame workers and authenticated per-certificate/slot request rate limits; current validation still has one unresolved timing-sensitive integration failure, recorded in the [progress snapshot](PROGRESS.md) and [implementation status](docs/IMPLEMENTATION_STATUS.md). This does not certify optional deployment properties or cryptographic security. This is an unaudited prototype under a **TrustedExecutor** assumption; ordinary processes and Wasmtime provide no hardware TEE protection.
+**Status (2026-12-02):** remote invocation and checkpoint writes now use
+[per-slot leases and fencing tokens](docs/REMOTE_WRITER_LEASES.md). A stale
+writer cannot publish through the witness, but the snapshots it names still
+live on the worker. This is not host failover. The prototype assumes a
+**TrustedExecutor**: ordinary processes and Wasmtime are not a hardware TEE.
+See [validation results and reproduction steps](#validation-and-experiments)
+for the tested revision, earlier failures and the limits of that evidence.
 
 ## Start here
 
@@ -52,6 +58,14 @@ To authenticate a registry publisher, configure both `OBLIVION_REGISTRY_MANIFEST
 
 ## Build and run
 
+The implementation is on `codex/oblivion-research-platform`, not `main`.
+For a fresh checkout:
+
+```sh
+git clone --depth 1 --single-branch --branch codex/oblivion-research-platform https://github.com/dumbly-smart/Oblivion.git
+cd Oblivion
+```
+
 Use Rust **1.96+**, Cargo and a native C toolchain. Linux is the recorded environment. Initial Wasmtime compilation is substantial. Choose a new output directory for every run.
 
 ```sh
@@ -95,6 +109,41 @@ Create a client configuration with `oblivion_anchor::mtls_client_config_from_pem
 
 ## Validation and experiments
 
+At `04c4463f` (runtime `3ce3ff6f`), the [push workflow](https://github.com/dumbly-smart/Oblivion/actions/runs/46925910450)
+passed Rust, analysis and the release stress test. The [pull request workflow](https://github.com/dumbly-smart/Oblivion/actions/runs/46928393508)
+passed Rust and analysis; [CI](.github/workflows/ci.yml) runs stress on pushes
+only. The [local Rust record](docs/IMPLEMENTATION_STATUS.md) for the lease
+change reports 214 passed, 0 failed and 1 ignored. The ignored test is the
+million-operation ORAM oracle, run separately in release mode. These results
+do not establish cryptographic security or validate later commits.
+
+### Run the full local checks
+
+From the repository root, use the [build prerequisites](#build-and-run)
+plus rustfmt, Clippy and Python 3.14 (the CI version). Use a new output
+directory on each run; the validator refuses to overwrite an existing one.
+
+```sh
+python3.14 -m venv .venv
+.venv/bin/python -m pip install -r research/requirements.lock
+mkdir -p target
+.venv/bin/python scripts/validate.py target/validation-new
+```
+
+The [validator](scripts/validate.py) runs ten commands. It checks both the
+workspace and the separate GPL reference, builds the release fixtures, sets
+their paths for Python tests and runs the release stress test. It serializes
+Rust correctness tests because the process fixtures use real deadlines.
+Check `commands.json` for exit codes and numbered logs, and `metadata.json`
+for matching before/after source hashes. A failed command or a changed
+source hash makes the run fail.
+
+### Historical validation
+
+[Earlier failures and reruns](PROGRESS.md) include a 100 ms timeout on
+`24ded25d` and an analysis failure on `3217b9c7`. Passing later runs do
+not establish the causes of those failures.
+
 The runtime remote invocation integration was checked on source commit
 `7bee2666`. The serial whole-workspace Rust suite passed 187 tests; its
 million-operation ORAM stress test remains intentionally ignored by default,
@@ -106,35 +155,13 @@ this Rust-only increment; see the [implementation record](docs/IMPLEMENTATION_ST
 
 **Selected-scope acceptance:** the [serial local gate](experiments/results/validation-20261023-serial/commands.json) passed all ten commands, including 91 core Rust tests, one reference test, 120 Python tests without skips and the million-operation oracle. [Before/after source fingerprints](experiments/results/validation-20261023-serial/metadata.json) match: `a83d606782f63e9f5c9f8b95a3c80b299f57da30c916de670f61751e8068becc`. All three jobs in [hosted run 39971009249](https://github.com/dumbly-smart/Oblivion/actions/runs/39971009249) for `ade31d2c` passed. The selected roadmap software and empirical deliverables, local gate and hosted source gate are accepted within the documented boundaries. [PR #1](https://github.com/dumbly-smart/Oblivion/pull/1) is ready for delivery; no merge is claimed. Subsequent closing Markdown-only checks are accessible on the PR and do not create a new unfinished source requirement.
 
-The later failed [historical run 39969711451](https://github.com/dumbly-smart/Oblivion/actions/runs/39969711451) remains preserved: Rust failed while analysis/stress passed, and its specific cause remains unproved. [Three-arm scheduling diagnostics](docs/PIPELINE_TEST_SCHEDULING.md) reproduced authenticated timeouts under CPU contention: pinned two-CPU parallel tests had two timeouts, the same serial suite passed, and one CPU with 16 competitors produced an actual 218 ms Timeout with both PIR operations and 128 storage events. Correctness suites explicitly use `--test-threads=1`; production budgets, benchmark concurrency and retry behavior are unchanged.
-
-[Correctness test scheduling](docs/PIPELINE_TEST_SCHEDULING.md) records the explicit serial correctness policy and CPU-contention diagnostics. This changes neither production deadlines nor benchmark concurrency and does not silently retry failures.
-
-```sh
-cargo fmt --all --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace -- --test-threads=1
-cargo test --locked --release -p oblivion-store million_operation_oracle -- --ignored --exact
-python3 -m venv .venv
-.venv/bin/python -m pip install -r research/requirements.lock
-cargo build --locked --release --workspace --bins --examples
-cargo build --locked --release --manifest-path research/oram_reference/Cargo.toml
-PRESENCE_BINARY=target/release/examples/presence EXECUTOR_RESOURCES_BINARY=target/release/examples/resource_measure EXEC_TIMING_BINARY=target/release/examples/timing_measure EPOCH_SYSTEM_BINARY=target/release/oblivion-server .venv/bin/python -m unittest discover -s research/tests
-```
+The failed [historical run 39969711451](https://github.com/dumbly-smart/Oblivion/actions/runs/39969711451) remains preserved: Rust failed while analysis/stress passed, and its specific cause remains unproved. [Three-arm scheduling diagnostics](docs/PIPELINE_TEST_SCHEDULING.md) reproduced authenticated timeouts under CPU contention: pinned two-CPU parallel tests had two timeouts, the same serial suite passed, and one CPU with 16 competitors produced an actual 218 ms Timeout with both PIR operations and 128 storage events. Correctness suites explicitly use `--test-threads=1`; production budgets, benchmark concurrency and retry behavior are unchanged.
 
 The release stress test is intentionally ignored by the ordinary suite. [Frozen validation](experiments/results/validation-20261022-frozen/commands.json) records five zero exits with matching before/after source fingerprints, including 53 Python checks (one explicit optional smoke skip) and the million-operation tier. It applies to that saved revision. Hosted Rust, Python analysis and stress jobs have also passed on earlier feature-branch revisions; every later increment still needs current-source gates. A subsequent lock/manifest mismatch was corrected rather than bypassing `--locked`. Work is delivered in small commits and pushes on `codex/oblivion-research-platform`; the branch is not merged into main.
-
-The default full validator builds the separate GPL reference fixture as well as core release fixtures; `--with-reference` remains a compatibility flag:
-
-```sh
-.venv/bin/python scripts/validate.py target/validation-new
-```
 
 Two ten-command local attempts remain preserved and unaccepted as complete gates. `validation-20261023-final/` has nine zero exits and a workspace harness Timeout. `validation-20261023-current-source/` passes workspace tests but its 112-test Python run has one authenticated `demo-sweep` invocation failure; its private cause was not retained and remains unknown. A deterministic Timeout regression does not establish that historical cause.
 
 The fresh [verified local gate](experiments/results/validation-20261023-verified/commands.json) passed all ten commands: 90 core Rust tests, one reference test, 119 Python tests with all four runtime fixtures and no skips, both workspaces' quality/build checks, and the million-operation oracle. [Before/after source fingerprints](experiments/results/validation-20261023-verified/metadata.json) match; that historical gate passed for its recorded source.
-
-All three jobs in [hosted run 39971009249](https://github.com/dumbly-smart/Oblivion/actions/runs/39971009249) for `ade31d2c` passed. The selected roadmap software and empirical deliverables, local gate and hosted source gate are accepted within the documented boundaries. [PR #1](https://github.com/dumbly-smart/Oblivion/pull/1) is ready for delivery; no merge is claimed. Subsequent closing Markdown-only checks are accessible on the PR and do not create a new unfinished source requirement.
 
 The research sweep now retains authenticated masked errors and charges zero-success trial costs by ratios of sums; legacy demos remain strict, with no deadline increase or silent retry. See [epoch accounting](docs/EPOCH_SYSTEM_EVALUATION.md#post-measurement-runtime-error-retention).
 

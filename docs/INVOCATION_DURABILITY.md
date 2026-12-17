@@ -35,7 +35,8 @@ The anchor API provides this contract as `SignedInvocationId`,
 `UnixInvocationAnchor` adapter. The remote `TlsInvocationAnchor` uses the mTLS
 witness protocol and the same atomic SQLite receipt/checkpoint transaction.
 The anchor API bounds response bytes to 64 KiB; the runtime fixes response
-capacity at 80 bytes. Its SQLite schema migrates from version 1 to version 2.
+capacity at 80 bytes. The current SQLite schema is v5. The local Unix
+protocol is still v2; remote workers and witnesses must both use v5.
 The worker supports opt-in startup restore with either local or remote anchor
 configuration; it validates the anchored snapshot ID, handle generation, and
 snapshot file before restoring. After authenticating a request, the worker
@@ -77,10 +78,15 @@ start a new worker without stale-lock cleanup. The persistent mode-0600 lock
 file is adjacent to the anchor socket; its parent directory must be writable
 by the executor account and protected from untrusted replacement. This is a
 same-host advisory lock, not a service protocol fence: direct protocol or
-`AnchorDatabase` callers and separate hosts can bypass it. Remote mode has no
-distributed lease. Checkpoint compare-and-swap rejects a stale publication,
-but does not fence execution or provide multi-host recovery. Neither mode
-makes arbitrary side effects transactional.
+`AnchorDatabase` callers and separate hosts can bypass it.
+
+In remote mode, the invocation adapter acquires a 30-second lease for the
+slot and renews it every 10 seconds. The witness checks the holder ID,
+lease expiry, fencing token and checkpoint generation in the same SQLite
+transaction as publication. A superseded writer cannot publish even if the
+generation still matches. A worker that finds the slot occupied fails startup
+rather than waiting for expiry. See [remote writer leases](REMOTE_WRITER_LEASES.md)
+for the takeover rules and clock assumptions.
 
 The built-in demo generates ephemeral signing keys and random IDs per run.
 Applications that need retries across process/session restarts must retain the
@@ -137,7 +143,7 @@ contains the snapshot encryption key, and the witness receives that handle in
 the TLS payload. The witness is therefore trusted with snapshot confidentiality
 and can decrypt snapshots it can access.
 
-The runtime uses the v3 fixed-width invocation exchange with an 80-byte
+The runtime uses the v5 fixed-width invocation exchange with an 80-byte
 response capacity. For each authenticated request it performs `load` followed
 by the same `finish` action whether a receipt exists or not. On a miss, finish
 atomically commits the checkpoint pointer and exact response. On a hit, the
@@ -152,11 +158,11 @@ and request digest, response bytes, checkpoint handle, and timing. The finish
 request contents let it distinguish receipt hits from misses. TLS hides those
 fields from a passive network observer, who still sees endpoints, connection
 timing, fixed-capacity frame sizes, cadence, and failures. Snapshot files
-remain on the executor host; the witness stores only receipts and checkpoint
-records. It is a single SQLite operator: database rollback, compromise, loss,
-or unavailability defeats freshness or availability. The runtime does not get
-a distributed writer lease, multi-host fencing, snapshot replication, or host
-failover.
+remain on the executor host. The witness stores checkpoint records, receipts,
+lease state and a clock high-water mark, not the snapshot files. Taking over
+a lease does not give another host the snapshot needed to restore state.
+Rolling back or compromising the witness database defeats freshness; losing
+the witness prevents publication.
 
 Example worker configuration (certificate and policy provisioning are
 deployment-specific):
@@ -178,10 +184,10 @@ This makes checkpointed ORAM state and the receipt atomic at the SQLite anchor;
 it does not provide exactly-once behavior for arbitrary external side effects.
 The runtime must persist/fsync a snapshot before asking the anchor to commit
 its pointer and receipt. The local worker API serializes cooperating worker
-processes for a state slot before execution. Remote mode has no corresponding
-distributed lock. Raw protocol clients, direct database users, or separate
-hosts are outside the local lock's scope and must serialize writers
-themselves; checkpoint CAS remains the final stale-writer check.
+processes for a state slot before execution. The remote lease fences
+checkpoint and receipt publication, not execution, snapshot file writes,
+SSE journals, registry updates or direct database calls. Neither mechanism
+replicates snapshots or guarantees host failover.
 
 The SQLite database can still be rolled back from an old backup, and host root
 can inspect or replace it. The local service is not a TEE and does not protect
@@ -196,13 +202,13 @@ fixed-shape executor response.
 Tests must show signature rejection, correct first commit, exact response
 recovery after reopening the database, idempotent replay, request-digest
 conflict, checkpoint-generation conflict, atomic rollback when either SQL
-insert fails, response confidentiality at rest, and the version-1 to version-2
+insert fails, response confidentiality at rest, and the version-1 to version-5
 schema migration. The Unix service tests must exercise signed lookup, commit,
 and invalid signature behavior across the versioned local protocol. Remote
 mTLS tests cover exact certificate-slot authorization, replay and witness
 restart. The process-level lost-finish test disconnects after the peer reads
 the request, before it commits. A separate unit-level mTLS fault test now
-passes a real v3 client request through the production decoder, certificate-
+passes a real v5 client request through the production decoder, certificate-
 to-slot authorization, and SQLite-backed request handler. The handler commits
 the checkpoint and receipt; the test then omits the TLS response, verifies the
 client returns `CommitIndeterminate`, reconnects with `confirm`, checks the
