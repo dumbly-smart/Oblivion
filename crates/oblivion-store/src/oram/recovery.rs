@@ -151,6 +151,13 @@ impl<B: Backend> PathOram<B> {
         self.publish_checkpoint(path.as_ref(), Publication::Replace)
     }
 
+    /// Durably write a checkpoint without replacing an existing destination.
+    /// Requires filesystem support for hard links. The caller still owns
+    /// publication of the returned handle and cleanup of unanchored files.
+    pub fn checkpoint_new(&mut self, path: impl AsRef<Path>) -> Result<TrustedCheckpoint, Error> {
+        self.publish_checkpoint(path.as_ref(), Publication::CreateNew)
+    }
+
     fn publish_checkpoint(
         &mut self,
         path: &Path,
@@ -223,7 +230,7 @@ impl<B: Backend> PathOram<B> {
             return Err(Error::AnchorConflict);
         }
 
-        let checkpoint = self.publish_checkpoint(path.as_ref(), Publication::CreateNew)?;
+        let checkpoint = self.checkpoint_new(path)?;
         let handle = checkpoint.to_secret_bytes();
         let next_record = CheckpointAnchorRecord::new(snapshot_id, handle.as_ref())?;
         if let Err(error) = anchor.compare_and_swap(expected, next_record) {

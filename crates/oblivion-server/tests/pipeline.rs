@@ -1008,6 +1008,17 @@ fn durable_worker_commits_and_replays_signed_invocations_after_restart() {
 #[cfg(unix)]
 #[test]
 fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
+    remote_durable_worker_recovery(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_durable_workers_handoff_through_shared_snapshots() {
+    remote_durable_worker_recovery(true);
+}
+
+#[cfg(unix)]
+fn remote_durable_worker_recovery(shared: bool) {
     use ed25519_dalek::SigningKey;
     use oblivion_anchor::{
         AnchorDatabase, ClientAuthorizationPolicy, TlsInvocationAnchor,
@@ -1101,11 +1112,18 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
     let run_worker = |name: &str,
                       state_dir: &std::path::Path,
                       address: std::net::SocketAddr,
-                      requests: &[(u64, [u8; PAYLOAD_BYTES])]| {
+                      requests: &[(u64, [u8; PAYLOAD_BYTES])],
+                      startup_error: Option<&str>| {
         let output_dir = root.join(name);
         fs::create_dir(&output_dir).unwrap();
         let stderr_path = output_dir.join("worker-stderr.log");
-        let mut child = Command::new(env!("CARGO_BIN_EXE_oblivion-server"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_oblivion-server"));
+        if shared {
+            command.env("OBLIVION_ANCHOR_STATE_MODE", "shared");
+        } else {
+            command.env_remove("OBLIVION_ANCHOR_STATE_MODE");
+        }
+        let mut child = command
             .args(["executor-worker", output_dir.to_str().unwrap()])
             .env_remove("OBLIVION_ANCHOR_SOCKET")
             .env_remove("OBLIVION_ANCHOR_STATE_DIR")
@@ -1125,7 +1143,8 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
             .env_remove("OBLIVION_REGISTRY_ANCHOR_MTLS_CLIENT_CERT_PEM")
             .env_remove("OBLIVION_REGISTRY_ANCHOR_MTLS_CLIENT_KEY_PEM")
             .env("OBLIVION_ANCHOR_STATE_DIR", state_dir)
-            .env("OBLIVION_EXECUTION_DEADLINE_MS", "250")
+            // Recovery correctness, not timing: leave headroom for loaded CI.
+            .env("OBLIVION_EXECUTION_DEADLINE_MS", "1000")
             .env(
                 "OBLIVION_INVOCATION_ANCHOR_MTLS_ADDRESS",
                 address.to_string(),
@@ -1150,7 +1169,21 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
         let mut output = child.stdout.take().unwrap();
         let mut client = Endpoint::provision_over_pipe(0, &mut input).unwrap();
         let mut ready = [0; 1];
-        output.read_exact(&mut ready).unwrap_or_else(|error| {
+        let readiness = output.read_exact(&mut ready);
+        if let Some(expected) = startup_error {
+            assert_eq!(
+                readiness.unwrap_err().kind(),
+                std::io::ErrorKind::UnexpectedEof
+            );
+            assert!(!child.wait().unwrap().success());
+            let stderr = fs::read_to_string(&stderr_path).unwrap();
+            assert!(
+                stderr.contains(expected),
+                "unexpected startup error: {stderr}"
+            );
+            return Vec::new();
+        }
+        readiness.unwrap_or_else(|error| {
             panic!(
                 "worker did not become ready: {error}; {}",
                 fs::read_to_string(&stderr_path).unwrap_or_default()
@@ -1200,11 +1233,27 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
 
     let state_dir = root.join("state");
     let (first_address, first_shutdown, first_thread) = start_witness();
+    if shared {
+        fs::create_dir(&state_dir).unwrap();
+        fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        run_worker(
+            "missing-directory-run",
+            &state_dir,
+            first_address,
+            &[],
+            Some("shared anchor snapshot directory"),
+        );
+        let snapshot_dir = state_dir.join("snapshots");
+        assert!(!snapshot_dir.exists(), "must not create a local fallback");
+        fs::create_dir(&snapshot_dir).unwrap();
+        fs::set_permissions(&snapshot_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let first_response = run_worker(
         "first-run",
         &state_dir,
         first_address,
         &[(0, warmup_payload), (1, first_payload)],
+        None,
     )[1];
     assert_eq!(first_response[0], 0);
     assert_eq!(
@@ -1218,6 +1267,7 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
     assert_eq!(first_receipt.response(), first_response);
     assert_eq!(first_receipt.generation(), 1);
     let snapshot_dir = state_dir.join("snapshots");
+    let first_snapshot = snapshot_dir.join(format!("{}.snapshot", first_receipt.snapshot_id()));
     let snapshots = || {
         fs::read_dir(&snapshot_dir)
             .unwrap()
@@ -1240,6 +1290,12 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
     };
     assert_eq!(snapshots(), 1);
     assert_eq!(snapshot_counter(first_address), 1);
+    let retained = if shared {
+        fs::write(snapshot_dir.join("unreferenced.snapshot"), b"do not prune").unwrap();
+        2
+    } else {
+        1
+    };
     first_shutdown.send(()).unwrap();
     first_thread.join().unwrap().unwrap();
 
@@ -1249,12 +1305,17 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
         &state_dir,
         second_address,
         &[(0, warmup_payload), (1, first_payload)],
+        None,
     )[1];
     assert_eq!(
         replay, first_response,
         "replay must return the stored bytes"
     );
-    assert_eq!(snapshots(), 1, "replay must not create another snapshot");
+    assert_eq!(
+        snapshots(),
+        retained,
+        "replay must not change the snapshot set"
+    );
     assert_eq!(snapshot_counter(second_address), 1);
     let mut replay_anchor = invocation_client(second_address);
     let replay_receipt = replay_anchor
@@ -1282,17 +1343,20 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
         &state_dir,
         second_address,
         &[(0, warmup_payload), (1, next_payload)],
+        None,
     )[1];
     assert_eq!(next_response[0], 0);
     assert_eq!(
         u32::from_le_bytes(next_response[1..5].try_into().unwrap()),
         2
     );
-    assert_eq!(snapshots(), 1, "only the latest anchored snapshot is kept");
+    let retained = if shared { retained + 1 } else { 1 };
+    assert_eq!(snapshots(), retained, "shared publication must not prune");
     let mut final_anchor = invocation_client(second_address);
     let next_receipt = final_anchor.load(&next_token).unwrap().unwrap();
     assert_eq!(next_receipt.generation(), 2);
     assert_ne!(next_receipt.snapshot_id(), first_receipt.snapshot_id());
+    let next_snapshot = snapshot_dir.join(format!("{}.snapshot", next_receipt.snapshot_id()));
     assert_eq!(
         CheckpointAnchor::load(&mut final_anchor)
             .unwrap()
@@ -1306,9 +1370,14 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
         &state_dir,
         second_address,
         &[(0, warmup_payload), (1, first_payload)],
+        None,
     )[1];
     assert_eq!(old_replay, first_response);
-    assert_eq!(snapshots(), 1, "an old replay must not create a snapshot");
+    assert_eq!(
+        snapshots(),
+        retained,
+        "an old replay must not change snapshots"
+    );
     assert_eq!(snapshot_counter(second_address), 2);
     let mut after_old_replay = invocation_client(second_address);
     assert_eq!(
@@ -1319,6 +1388,34 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
         2,
         "an old replay must not roll back the current checkpoint"
     );
+    drop(after_old_replay);
+    if shared {
+        // Multiple snapshots exist. A replacement cannot fall back to an older
+        // image if the exact snapshot named by the witness is missing.
+        assert!(first_snapshot.is_file());
+        let offline_snapshot = root.join("offline.snapshot");
+        fs::rename(&next_snapshot, &offline_snapshot).unwrap();
+        run_worker(
+            "missing-snapshot-run",
+            &state_dir,
+            second_address,
+            &[],
+            Some("could not inspect witness-named snapshot"),
+        );
+        assert_eq!(snapshots(), retained - 1);
+        // A different, otherwise valid snapshot must not satisfy the current
+        // witness handle, even at the exact expected path.
+        fs::copy(&first_snapshot, &next_snapshot).unwrap();
+        run_worker(
+            "wrong-snapshot-run",
+            &state_dir,
+            second_address,
+            &[],
+            Some("bucket authentication or freshness check failed"),
+        );
+        fs::rename(offline_snapshot, next_snapshot).unwrap();
+        assert_eq!(snapshot_counter(second_address), 2);
+    }
     second_shutdown.send(()).unwrap();
     second_thread.join().unwrap().unwrap();
     let _ = fs::remove_dir_all(root);

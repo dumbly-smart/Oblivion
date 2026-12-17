@@ -39,6 +39,7 @@ const SOURCES: [&[u8]; 5] = [
     include_bytes!("../../../examples/wasm-functions/hash.wat"),
     include_bytes!("../../../examples/wasm-functions/stateful.wat"),
 ];
+const ANCHOR_STATE_MODE_ENV: &str = "OBLIVION_ANCHOR_STATE_MODE";
 
 struct WorkerState {
     store: Arc<Mutex<PathOram<MemoryBackend>>>,
@@ -60,7 +61,48 @@ enum InvocationAnchorConfig {
         client_cert_pem: PathBuf,
         client_key_pem: PathBuf,
         state_dir: PathBuf,
+        snapshot_mode: SnapshotMode,
     },
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SnapshotMode {
+    Exclusive,
+    Shared,
+}
+
+#[cfg(unix)]
+impl SnapshotMode {
+    fn prepare_directory(self, path: &Path, label: &str) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        if self == Self::Exclusive {
+            fs::create_dir_all(path)?;
+        }
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if self == Self::Shared => {
+                return Err(
+                    format!("could not inspect shared anchor {label} directory: {error}").into(),
+                );
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if !metadata.is_dir() {
+            return Err(format!("anchor {label} directory must be a real directory").into());
+        }
+        if self == Self::Shared {
+            // Directory existence is not mount attestation. The operator must
+            // provide the same filesystem on all workers before startup.
+            if metadata.permissions().mode() & 0o7777 != 0o700 {
+                return Err(format!("shared anchor {label} directory must have mode 0700").into());
+            }
+        } else {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(unix)]
@@ -68,6 +110,13 @@ impl InvocationAnchorConfig {
     fn from_environment() -> Result<Option<Self>> {
         let local_socket = std::env::var_os("OBLIVION_ANCHOR_SOCKET");
         let state_dir = std::env::var_os("OBLIVION_ANCHOR_STATE_DIR");
+        let snapshot_mode = match std::env::var_os(ANCHOR_STATE_MODE_ENV) {
+            None => SnapshotMode::Exclusive,
+            Some(value) if value == "shared" => SnapshotMode::Shared,
+            Some(_) => {
+                return Err(format!("{ANCHOR_STATE_MODE_ENV} must be unset or shared").into());
+            }
+        };
         let setting_names = [
             "OBLIVION_INVOCATION_ANCHOR_MTLS_ADDRESS",
             "OBLIVION_INVOCATION_ANCHOR_MTLS_SERVER_NAME",
@@ -86,6 +135,12 @@ impl InvocationAnchorConfig {
             );
         }
         if remote_count == 0 {
+            if snapshot_mode == SnapshotMode::Shared {
+                return Err(format!(
+                    "{ANCHOR_STATE_MODE_ENV}=shared requires remote mTLS invocation anchor settings"
+                )
+                .into());
+            }
             return match (local_socket, state_dir) {
                 (None, None) => Ok(None),
                 (Some(_), None) | (None, Some(_)) => Err(
@@ -143,6 +198,7 @@ impl InvocationAnchorConfig {
             client_cert_pem: client_cert_pem.into(),
             client_key_pem: client_key_pem.into(),
             state_dir: state_dir.into(),
+            snapshot_mode,
         }))
     }
 }
@@ -156,6 +212,7 @@ enum InvocationAnchor {
 #[cfg(unix)]
 struct DurableState {
     snapshot_dir: std::path::PathBuf,
+    snapshot_mode: SnapshotMode,
     generation: Option<u64>,
     current_snapshot_id: Option<String>,
     current_secret_handle: Option<Zeroizing<Vec<u8>>>,
@@ -214,6 +271,7 @@ impl WorkerState {
         #[cfg(not(unix))]
         if std::env::var_os("OBLIVION_ANCHOR_SOCKET").is_some()
             || std::env::var_os("OBLIVION_ANCHOR_STATE_DIR").is_some()
+            || std::env::var_os(ANCHOR_STATE_MODE_ENV).is_some()
             || [
                 "OBLIVION_INVOCATION_ANCHOR_MTLS_ADDRESS",
                 "OBLIVION_INVOCATION_ANCHOR_MTLS_SERVER_NAME",
@@ -241,9 +299,7 @@ impl WorkerState {
         config: Config,
         anchor_config: InvocationAnchorConfig,
     ) -> Result<Self> {
-        use std::os::unix::fs::PermissionsExt;
-
-        let (state_dir, invocation_anchor, current) = match anchor_config {
+        let (state_dir, snapshot_mode, invocation_anchor, current) = match anchor_config {
             InvocationAnchorConfig::LocalSocket { socket, state_dir } => {
                 let invocation_anchor = InvocationAnchor::Local(UnixAnchorClient::invocation(
                     &socket,
@@ -252,7 +308,12 @@ impl WorkerState {
                 let mut checkpoint_anchor =
                     UnixAnchorClient::checkpoint(&socket, "server-state-v1")?;
                 let current = checkpoint_anchor.load()?;
-                (state_dir, invocation_anchor, current)
+                (
+                    state_dir,
+                    SnapshotMode::Exclusive,
+                    invocation_anchor,
+                    current,
+                )
             }
             InvocationAnchorConfig::RemoteMtls {
                 address,
@@ -262,6 +323,7 @@ impl WorkerState {
                 client_cert_pem,
                 client_key_pem,
                 state_dir,
+                snapshot_mode,
             } => {
                 let tls = mtls_client_config_from_pem(&ca_pem, &client_cert_pem, &client_key_pem)?;
                 let mut invocation_anchor =
@@ -269,25 +331,16 @@ impl WorkerState {
                 let current = CheckpointAnchor::load(&mut invocation_anchor)?;
                 (
                     state_dir,
+                    snapshot_mode,
                     InvocationAnchor::Remote(invocation_anchor),
                     current,
                 )
             }
         };
 
-        fs::create_dir_all(&state_dir)?;
-        let state_metadata = fs::symlink_metadata(&state_dir)?;
-        if !state_metadata.is_dir() || state_metadata.file_type().is_symlink() {
-            return Err("anchor state directory must be a real directory".into());
-        }
-        fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o700))?;
+        snapshot_mode.prepare_directory(&state_dir, "state")?;
         let snapshot_dir = state_dir.join("snapshots");
-        fs::create_dir_all(&snapshot_dir)?;
-        let snapshot_metadata = fs::symlink_metadata(&snapshot_dir)?;
-        if !snapshot_metadata.is_dir() || snapshot_metadata.file_type().is_symlink() {
-            return Err("anchor snapshot directory must be a real directory".into());
-        }
-        fs::set_permissions(&snapshot_dir, fs::Permissions::from_mode(0o700))?;
+        snapshot_mode.prepare_directory(&snapshot_dir, "snapshot")?;
 
         let generation = current.as_ref().map(|record| record.generation());
         let current_snapshot_id = current
@@ -304,7 +357,8 @@ impl WorkerState {
                 return Err("anchor returned an invalid snapshot identifier".into());
             }
             let snapshot = snapshot_dir.join(format!("{}.snapshot", record.snapshot_id()));
-            let metadata = fs::symlink_metadata(&snapshot)?;
+            let metadata = fs::symlink_metadata(&snapshot)
+                .map_err(|error| format!("could not inspect witness-named snapshot: {error}"))?;
             if !metadata.is_file() || metadata.file_type().is_symlink() {
                 return Err("anchored snapshot must be a regular file".into());
             }
@@ -312,15 +366,19 @@ impl WorkerState {
             if trusted.generation() != record.generation() {
                 return Err("anchor checkpoint handle generation mismatch".into());
             }
-            PathOram::restore(snapshot, &trusted, MemoryBackend::default())?
+            PathOram::restore(snapshot, &trusted, MemoryBackend::default())
+                .map_err(|error| format!("could not restore witness-named snapshot: {error}"))?
         } else {
             PathOram::new(config, MemoryBackend::default())?
         };
-        prune_snapshots(&snapshot_dir, current_snapshot_id.as_deref())?;
+        if snapshot_mode == SnapshotMode::Exclusive {
+            prune_snapshots(&snapshot_dir, current_snapshot_id.as_deref())?;
+        }
         Ok(Self {
             store: Arc::new(Mutex::new(store)),
             durable: Some(DurableState {
                 snapshot_dir,
+                snapshot_mode,
                 generation,
                 current_snapshot_id,
                 current_secret_handle,
@@ -363,9 +421,9 @@ fn prune_snapshots(snapshot_dir: &Path, keep_snapshot_id: Option<&str>) -> Resul
         if keep_name
             .as_ref()
             .is_some_and(|keep| name == std::ffi::OsStr::new(keep))
-            || !Path::new(&name)
+            || Path::new(&name)
                 .extension()
-                .is_some_and(|extension| extension == "snapshot")
+                .is_none_or(|extension| extension != "snapshot")
         {
             continue;
         }
@@ -384,6 +442,17 @@ fn prune_snapshots(snapshot_dir: &Path, keep_snapshot_id: Option<&str>) -> Resul
 
 #[cfg(unix)]
 impl DurableState {
+    fn remove_uncommitted(&self, path: Option<&Path>) -> Result<()> {
+        // The witness fences CAS, not filesystem deletion. Leave all shared
+        // candidates for the operator rather than deleting files in a worker.
+        if self.snapshot_mode == SnapshotMode::Exclusive
+            && let Some(path) = path
+        {
+            remove_snapshot(path)?;
+        }
+        Ok(())
+    }
+
     fn load_receipt(
         &self,
         invocation: &oblivion_anchor::SignedInvocationId,
@@ -427,13 +496,16 @@ impl DurableState {
             let suffix: String = random_id.iter().map(|byte| format!("{byte:02x}")).collect();
             let snapshot_id = format!("snap-{suffix}");
             let snapshot_path = self.snapshot_dir.join(format!("{snapshot_id}.snapshot"));
-            let checkpoint = store.checkpoint(&snapshot_path)?;
+            let checkpoint = match self.snapshot_mode {
+                SnapshotMode::Exclusive => store.checkpoint(&snapshot_path)?,
+                SnapshotMode::Shared => store.checkpoint_new(&snapshot_path)?,
+            };
             let next_generation = expected_generation
                 .unwrap_or(0)
                 .checked_add(1)
                 .ok_or("ORAM checkpoint generation exhausted")?;
             if checkpoint.generation() != next_generation {
-                remove_snapshot(&snapshot_path)?;
+                self.remove_uncommitted(Some(&snapshot_path))?;
                 return Err("ORAM checkpoint generation does not follow anchor generation".into());
             }
             let secret_handle = checkpoint.to_secret_bytes();
@@ -454,18 +526,14 @@ impl DurableState {
                 match self.invocation_anchor.confirm(invocation, response) {
                     Ok(receipt) => receipt,
                     Err(AnchorError::Conflict) => {
-                        if let Some(path) = &snapshot_path {
-                            remove_snapshot(path)?;
-                        }
+                        self.remove_uncommitted(snapshot_path.as_deref())?;
                         return Err("anchor did not confirm the exact invocation receipt".into());
                     }
                     Err(error) => return Err(error.into()),
                 }
             }
             Err(error) => {
-                if let Some(path) = &snapshot_path {
-                    remove_snapshot(path)?;
-                }
+                self.remove_uncommitted(snapshot_path.as_deref())?;
                 return Err(error.into());
             }
         };
@@ -480,16 +548,16 @@ impl DurableState {
                 && receipt.generation() == generation
         };
         if !matches {
-            if let Some(path) = &snapshot_path {
-                remove_snapshot(path)?;
-            }
+            self.remove_uncommitted(snapshot_path.as_deref())?;
             return Err("invocation receipt does not match the committed checkpoint".into());
         }
         if loaded_receipt.is_none() {
             self.generation = Some(receipt.generation());
             self.current_snapshot_id = Some(receipt.snapshot_id().to_owned());
             self.current_secret_handle = Some(secret_handle);
-            prune_snapshots(&self.snapshot_dir, Some(receipt.snapshot_id()))?;
+            if self.snapshot_mode == SnapshotMode::Exclusive {
+                prune_snapshots(&self.snapshot_dir, Some(receipt.snapshot_id()))?;
+            }
         }
         Ok(receipt.response().to_vec())
     }
