@@ -58,16 +58,15 @@ full-tree recovery are visible in size and timing. In durable mode, new
 invocations add a full-tree snapshot read to the ORAM trace; receipt hits run
 the cover path without another checkpoint. The anchor operator can distinguish
 receipt lookup from receipt commit, and the protocol does not claim to hide
-retry status from that operator. After publishing a checkpoint/receipt, the
-worker keeps only the snapshot named by the current checkpoint anchor and
-fsyncs the snapshot directory after deleting obsolete `*.snapshot` files.
-Startup recovery also prunes old snapshots before readiness, which cleans up
-files left by a crash after anchor commit. Older receipt rows retain their
-response bytes and do not require their historical snapshots. A cleanup error
-after commit prevents response publication; the client can retry from the
-durable receipt after storage is repaired. There is a crash window between
-anchor commit and cleanup in which stale encrypted snapshots can remain until
-the next startup.
+retry status from that operator. By default, the worker keeps only the snapshot
+named by the current checkpoint anchor and fsyncs the snapshot directory after
+deleting obsolete `*.snapshot` files. It prunes on startup and after a fresh
+commit. A cleanup error after commit prevents response publication; the client
+can retry from the durable receipt after storage is repaired. An interruption
+between commit and cleanup can leave old snapshots until the next startup.
+This pruning does not run in [shared snapshot mode](#shared-snapshot-mode).
+Receipt replay does not need the historical snapshot: the receipt retains its
+response bytes and the worker restores the current checkpoint.
 
 In local mode, the worker obtains the cooperative
 `UnixAnchorClient::invocation` lock for `server-state-v1` before loading the
@@ -133,7 +132,8 @@ configuration fails before worker readiness. There is no local fallback.
 | `OBLIVION_INVOCATION_ANCHOR_MTLS_CA_PEM` | PEM trust roots for the witness certificate. |
 | `OBLIVION_INVOCATION_ANCHOR_MTLS_CLIENT_CERT_PEM` | Client certificate presented for mutual TLS. |
 | `OBLIVION_INVOCATION_ANCHOR_MTLS_CLIENT_KEY_PEM` | Matching client private key; existing PEM permission checks apply. |
-| `OBLIVION_ANCHOR_STATE_DIR` | Local directory for encrypted executor snapshots and state files. |
+| `OBLIVION_ANCHOR_STATE_DIR` | Root for encrypted executor snapshots; local by default. |
+| `OBLIVION_ANCHOR_STATE_MODE` | Leave unset for local storage, or set to `shared` for the remote-only mode below. Other values, including an empty value, are rejected. |
 
 The witness must be started with a certificate-to-slot policy granting the
 worker's leaf-certificate fingerprint access to the configured slot. The
@@ -157,12 +157,11 @@ The witness sees the mTLS client identity, slot, signed invocation identifier
 and request digest, response bytes, checkpoint handle, and timing. The finish
 request contents let it distinguish receipt hits from misses. TLS hides those
 fields from a passive network observer, who still sees endpoints, connection
-timing, fixed-capacity frame sizes, cadence, and failures. Snapshot files
-remain on the executor host. The witness stores checkpoint records, receipts,
-lease state and a clock high-water mark, not the snapshot files. Taking over
-a lease does not give another host the snapshot needed to restore state.
-Rolling back or compromising the witness database defeats freshness; losing
-the witness prevents publication.
+timing, fixed-capacity frame sizes, cadence, and failures. The witness stores
+checkpoint records, receipts, lease state and a clock high-water mark, not
+snapshot files. Those files stay on the executor host unless the operator
+configures a shared directory. Rolling back or compromising the witness
+database defeats freshness; losing the witness prevents publication.
 
 Example worker configuration (certificate and policy provisioning are
 deployment-specific):
@@ -177,6 +176,63 @@ OBLIVION_INVOCATION_ANCHOR_MTLS_CLIENT_KEY_PEM=/etc/oblivion/worker-client-key.p
 OBLIVION_ANCHOR_STATE_DIR=/var/lib/oblivion/executor-state \
 oblivion-server demo /var/lib/oblivion/runs/run-001 100 1
 ```
+
+### Shared snapshot mode
+
+Use this mode only with the complete remote mTLS invocation configuration
+above. Set `OBLIVION_ANCHOR_STATE_MODE=shared` and point
+`OBLIVION_ANCHOR_STATE_DIR` at a dedicated directory on an operator-mounted
+shared filesystem. Every worker for this witness slot must see the **same
+files**, not just the same path string. Use a separate directory for every
+witness/slot pair. Do not run a default-mode worker against this directory:
+its normal pruning is not safe on shared storage.
+
+Provision the state directory and its `snapshots/` child before starting
+either worker. Both must be real directories, not symlinks, with mode `0700`.
+The worker does not create these directories or change their permissions.
+Give the authorized workers compatible ownership and access on the storage
+server. Keep the mount path and its ancestors under trusted administration;
+do not share it with writers outside this slot. Store TLS keys, the witness
+database and its master key separately from snapshots.
+
+Verify that the intended volume is mounted before starting a worker. Directory
+checks do not distinguish the mount from an ordinary local directory; have
+the supervisor block startup on a missing or wrong mount. For the actual
+filesystem and mount options, verify same-directory hard links, coherent
+visibility across workers, and durable file and directory `fsync`. The worker
+syncs each new encrypted snapshot, publishes its name without replacing an
+existing file, and syncs the directory before asking the witness to commit.
+If publication cannot complete, it does not fall back to overwriting a file
+or to another storage location.
+
+A replacement acquires the lease for the same slot before loading the current
+witness record. If another lease remains active, startup fails; retry from the
+supervisor after the lease is released or expires. The worker opens only the
+named snapshot and verifies its length, digest, generation and authentication
+with the witness handle before readiness. A wrong directory without the named
+file, a symlink at that file, or substituted or corrupt contents fail closed.
+It does not select the newest file on disk, fall back to an older snapshot, or
+start an empty store in place of a recorded checkpoint. If the witness has no
+checkpoint, initialization requires an empty `snapshots/` directory; a
+nonempty directory requires operator investigation.
+
+**Retention and maintenance:** shared mode does not prune snapshots at startup
+or after commit. A writer that has lost its lease no longer has authority at
+the witness, but the lease cannot stop that process from deleting files on the
+mount. Historical checkpoints and unanchored candidates can therefore
+accumulate, including files left by failed commits or crashes. Monitor free
+space. There is no online garbage collection. To retire files, stop **all**
+workers for the slot, prevent automatic restarts, and verify that no writer or
+commit is still in flight. Read the current pointer from the trusted witness,
+preserve and verify its exact snapshot, then remove only confirmed unneeded
+files. If the pointer is unavailable, ambiguous or names a missing file, stop
+and investigate; do not infer it from filenames or timestamps. Old receipt
+replay does not require retaining old checkpoint files.
+
+This mode supports replacement with access to the same volume. Same-host tests
+with two worker processes and one directory can verify process replacement. They
+do not qualify a network filesystem, recovery across hosts or network
+partitions, replicated witnesses, or automatic failover.
 
 ## Scope limits
 
