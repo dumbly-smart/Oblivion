@@ -218,6 +218,13 @@ CAS result.
 
 ### Remote runtime invocation receipts
 
+The optional shared snapshot recovery extension is currently being
+implemented. Its intended worker environment and the shared-filesystem
+contract are documented in [REMOTE_SHARED_SNAPSHOTS.md](REMOTE_SHARED_SNAPSHOTS.md).
+Until [implementation status](IMPLEMENTATION_STATUS.md) records verification,
+this remains a design contract and must not be treated as supported deployment
+behavior.
+
 The runtime worker can use `TlsInvocationAnchor` to commit the signed
 invocation receipt and ORAM checkpoint handle in one witness transaction.
 Remote mode requires `OBLIVION_ANCHOR_STATE_DIR` and every setting below. It

@@ -29,6 +29,20 @@ wire buffers are zeroized on drop as best effort, not as a guarantee against
 copies in rustls, the allocator, kernel, or crash dumps. The single witness can
 still be rolled back, compromised, or made unavailable.
 
+## Shared snapshot recovery
+
+The shared-snapshot extension is currently under implementation. Its intended
+contract uses an operator-provisioned POSIX directory only with remote mTLS
+invocation anchoring. Snapshot ciphertext remains authenticated against the
+witness-protected handle; the filesystem can still delete data or deny
+service. Shared object names, approximate sizes, write timing and retained
+history remain visible. Workers must leave shared objects append-only because
+the anchor lease does not fence filesystem deletion by a delayed process.
+Local multi-process tests cannot establish NFS or other remote filesystem
+semantics. See [REMOTE_SHARED_SNAPSHOTS.md](REMOTE_SHARED_SNAPSHOTS.md), and
+check [implementation status](IMPLEMENTATION_STATUS.md) before treating the
+mode as available.
+
 ## PIR and invocation sessions
 
 A single XOR query share is uniform under secure randomness. **Both shares reveal the target index.** The two servers must not collude; two local processes do not establish independent operators. Server work is linear in database bytes. PIR itself supplies no answer authenticity. The process pipeline checks complete recovered registry records against trusted pins. Invocation payload v2 carries a client Ed25519 signature over a domain-separated digest of canonical request fields and endpoint slot; the worker verifies it after channel authentication. This proves possession of the included key for that request, not user authorization. Durable mode loads a receipt before execution, then uses the same finish action for both a new invocation and a replay. A replay reuses the current checkpoint and saved response; idempotent finish returns the loaded receipt without advancing state. Ambiguous finishes use exact-response confirmation. Built-in clients currently generate ephemeral IDs and keys, so cross-session retries require an application to persist the identity and request. Receipt-hit versus miss traffic is visible to the anchor operator. Remote invocation mode requires the full mTLS setting group, `OBLIVION_ANCHOR_STATE_DIR`, and no local socket. Remote checkpoint/invocation mutations carry a per-slot witness lease and fencing token; the token is checked atomically with publication. This fences stale anchor writes after takeover but does not replicate snapshots or make host failover safe. Workers can load an external signed registry and pinned public key from bounded files, verify the catalog before readiness, and check recovered PIR records against those pins. If `OBLIVION_REGISTRY_ANCHOR_SOCKET` is also configured, digest-bound monotonic catalog activation rejects a lower version or same-version content change before readiness. This floor is only as fresh as the local SQLite database: restoring an older database backup or allowing host root to replace the database defeats rollback protection. Publisher-key binding remains a deployment responsibility, and no hardware freshness source is implemented. See [REGISTRY.md](REGISTRY.md), [EXTERNAL_REGISTRY.md](EXTERNAL_REGISTRY.md), and [INVOCATION_DURABILITY.md](INVOCATION_DURABILITY.md).

@@ -83,6 +83,12 @@ The pipeline worker accepts an optional public `OBLIVION_EXECUTION_DEADLINE_MS` 
 
 ### Optional remote mTLS anchor service
 
+Shared snapshot recovery for replacement remote workers is being implemented
+as an opt-in extension. Its directory layout, publication order, trust
+assumptions and limits are recorded in
+[REMOTE_SHARED_SNAPSHOTS.md](docs/REMOTE_SHARED_SNAPSHOTS.md); check
+[implementation status](docs/IMPLEMENTATION_STATUS.md) before using it.
+
 The remote witness requires operator-provisioned server/client certificates, a certificate-to-slot authorization policy, and a separate 32-byte witness master-key file. The server key and master-key files must be restricted to the service account. Fingerprint each authorized client certificate as lowercase SHA-256 over its DER leaf certificate; the policy names the exact slots that fingerprint may use. With those files provisioned, start the witness on its separate host:
 
 ```sh
