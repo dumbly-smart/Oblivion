@@ -4,23 +4,34 @@
 
 Added an opt-in `test-failpoints` Cargo feature and a Unix socket barrier at
 the exact point after snapshot publication and before the witness commit call.
-The integration test kills the worker while it is blocked there, then verifies
-that the anchor still has generation 1 and the old receipt, has no receipt for
-the interrupted signed request, and has one unreferenced snapshot. A
-replacement worker prunes that orphan, replays the old request unchanged,
+The local integration test kills the worker while it is blocked there, then
+verifies that the anchor still has generation 1 and the old receipt, has no
+receipt for the interrupted signed request, and has one unreferenced snapshot.
+A replacement worker prunes that orphan, replays the old request unchanged,
 retries the same signed request to generation 2, and replays it without a
-second state advance. This test is local-anchor/local-snapshot evidence; the
-feature and hook are absent from default builds. The focused test passed 1/1:
+second state advance. The remote mTLS/shared-snapshot integration test reaches
+the same barrier after a shared object is published, releases it with the
+test-only abort byte, then checks the prior generation and both old receipts,
+absence of the new receipt, generation-2 ORAM state, and append-only orphan
+object. Retrying the same signed request advances to generation 3 once; replay
+does not add an object or advance state. The remote abort is a controlled
+pre-commit error, not a SIGKILL or storage crash. The feature and hook are
+absent from default builds. Both focused tests passed:
 
 ```sh
 TMPDIR=/dev/shm \
   cargo test --locked -p oblivion-server --features test-failpoints \
     --test commit_window -- --test-threads=1
+TMPDIR=/dev/shm OBLIVION_TEST_TEMP_ROOT=/dev/shm/oblivion-shared-snapshot-tests \
+  cargo test --locked -p oblivion-server --features test-failpoints \
+    --test pipeline remote_durable_worker_replays_and_restores_state_across_witness_restart \
+    -- --exact --test-threads=1
 ```
 
 Warning-denied Clippy passed for server all-targets with `test-failpoints`
-enabled. The remote mTLS plus shared-filesystem publish-before-commit window
-remains untested.
+enabled. This verifies a local deterministic failure window and a remote
+shared-snapshot abort before commit. Abrupt remote worker death at this exact
+barrier, with lease expiry and restart, remains untested.
 
 The probe now retains an idle mTLS invocation holder while witness B is killed
 after generation 2. Witness C opens the same database at a different endpoint,

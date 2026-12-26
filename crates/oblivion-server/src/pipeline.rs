@@ -610,10 +610,11 @@ fn pause_after_snapshot_publication_for_test() -> Result<()> {
     stream.flush()?;
     let mut release = [0; 1];
     stream.read_exact(&mut release)?;
-    if release != [1] {
-        return Err("invalid test failpoint release byte".into());
+    match release {
+        [1] => Ok(()),
+        [0] => Err("test failpoint aborted after snapshot publication".into()),
+        _ => Err("invalid test failpoint release byte".into()),
     }
-    Ok(())
 }
 
 #[cfg(unix)]

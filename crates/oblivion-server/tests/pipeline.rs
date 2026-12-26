@@ -1334,6 +1334,173 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
         2,
         "an old replay must not roll back the current checkpoint"
     );
+    drop(after_old_replay);
+
+    #[cfg(feature = "test-failpoints")]
+    {
+        use std::os::unix::net::UnixListener;
+        use std::time::Instant;
+
+        let mut interrupted_payload = first_payload;
+        let interrupted_token = sign_request(&mut interrupted_payload, 0, [0x44; 16], &signing_key);
+        let barrier_path = root.join("p.sock");
+        let listener = UnixListener::bind(&barrier_path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let output_dir = root.join("remote-interrupted");
+        fs::create_dir(&output_dir).unwrap();
+        let stderr_path = output_dir.join("worker-stderr.log");
+        let mut interrupted_worker = Command::new(env!("CARGO_BIN_EXE_oblivion-server"))
+            .args(["executor-worker", output_dir.to_str().unwrap()])
+            .env_remove("OBLIVION_ANCHOR_SOCKET")
+            .env_remove("OBLIVION_SHARED_SNAPSHOT_DIR")
+            .env("OBLIVION_ANCHOR_STATE_DIR", root.join("state-interrupted"))
+            .env("OBLIVION_SHARED_SNAPSHOT_DIR", &shared_snapshot_root)
+            .env("OBLIVION_EXECUTION_DEADLINE_MS", "250")
+            .env(
+                "OBLIVION_INVOCATION_ANCHOR_MTLS_ADDRESS",
+                second_address.to_string(),
+            )
+            .env("OBLIVION_INVOCATION_ANCHOR_MTLS_SERVER_NAME", "localhost")
+            .env("OBLIVION_INVOCATION_ANCHOR_MTLS_SLOT", "server-state-v1")
+            .env("OBLIVION_INVOCATION_ANCHOR_MTLS_CA_PEM", &ca_path)
+            .env(
+                "OBLIVION_INVOCATION_ANCHOR_MTLS_CLIENT_CERT_PEM",
+                &client_cert_path,
+            )
+            .env(
+                "OBLIVION_INVOCATION_ANCHOR_MTLS_CLIENT_KEY_PEM",
+                &client_key_path,
+            )
+            .env("OBLIVION_TEST_PAUSE_AFTER_SNAPSHOT_PUBLISH", &barrier_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::from(fs::File::create(&stderr_path).unwrap()))
+            .spawn()
+            .unwrap();
+        let mut interrupted_input = interrupted_worker.stdin.take().unwrap();
+        let mut interrupted_output = interrupted_worker.stdout.take().unwrap();
+        let mut interrupted_client =
+            Endpoint::provision_over_pipe(0, &mut interrupted_input).unwrap();
+        let mut ready = [0; 1];
+        interrupted_output.read_exact(&mut ready).unwrap();
+        assert_eq!(ready, [1]);
+        interrupted_input
+            .write_all(
+                interrupted_client
+                    .send(0, &warmup_payload)
+                    .unwrap()
+                    .as_bytes(),
+            )
+            .unwrap();
+        interrupted_input.flush().unwrap();
+        let mut warmup_response = [0; ENVELOPE_BYTES];
+        interrupted_output.read_exact(&mut warmup_response).unwrap();
+        interrupted_client
+            .receive(&Envelope::from_bytes(&warmup_response).unwrap())
+            .unwrap();
+        interrupted_input
+            .write_all(
+                interrupted_client
+                    .send(1, &interrupted_payload)
+                    .unwrap()
+                    .as_bytes(),
+            )
+            .unwrap();
+        interrupted_input.flush().unwrap();
+
+        let barrier_started = Instant::now();
+        let (mut barrier, _) = loop {
+            match listener.accept() {
+                Ok(connection) => break connection,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        barrier_started.elapsed() < std::time::Duration::from_secs(10),
+                        "remote worker did not reach its post-publish barrier: {}",
+                        fs::read_to_string(&stderr_path).unwrap_or_default()
+                    );
+                    thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(error) => panic!("remote post-publish barrier accept failed: {error}"),
+            }
+        };
+        barrier
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut event = [0; 5];
+        barrier.read_exact(&mut event).unwrap();
+        assert_eq!(&event, b"OBPP\x01");
+        assert_eq!(snapshots(), 3, "published generation-3 object is present");
+        barrier.write_all(&[0]).unwrap();
+        barrier.flush().unwrap();
+        drop(barrier);
+        drop(interrupted_input);
+        let interrupted_status = interrupted_worker.wait().unwrap();
+        assert!(!interrupted_status.success());
+        assert!(
+            fs::read_to_string(&stderr_path)
+                .unwrap_or_default()
+                .contains("test failpoint aborted after snapshot publication")
+        );
+
+        let mut unchanged_anchor = invocation_client(second_address);
+        assert_eq!(
+            CheckpointAnchor::load(&mut unchanged_anchor)
+                .unwrap()
+                .unwrap()
+                .generation(),
+            2
+        );
+        assert_eq!(
+            unchanged_anchor
+                .load(&first_token)
+                .unwrap()
+                .unwrap()
+                .response(),
+            first_response
+        );
+        assert_eq!(
+            unchanged_anchor
+                .load(&next_token)
+                .unwrap()
+                .unwrap()
+                .response(),
+            next_response
+        );
+        assert!(unchanged_anchor.load(&interrupted_token).unwrap().is_none());
+        drop(unchanged_anchor);
+        assert_eq!(snapshot_counter(second_address), 2);
+
+        let retry_response = run_worker(
+            "remote-retry-after-publish",
+            &root.join("state-retry-after-publish"),
+            second_address,
+            &[(0, warmup_payload), (1, interrupted_payload)],
+        )[1];
+        assert_eq!(retry_response[0], 0);
+        assert_eq!(
+            u32::from_le_bytes(retry_response[1..5].try_into().unwrap()),
+            3
+        );
+        assert_eq!(snapshots(), 4, "shared objects are append-only");
+        let interrupted_receipt = invocation_client(second_address)
+            .load(&interrupted_token)
+            .unwrap()
+            .unwrap();
+        assert_eq!(interrupted_receipt.response(), retry_response);
+        assert_eq!(interrupted_receipt.generation(), 3);
+        assert_eq!(snapshot_counter(second_address), 3);
+
+        let replay_response = run_worker(
+            "remote-replay-after-publish",
+            &root.join("state-replay-after-publish"),
+            second_address,
+            &[(0, warmup_payload), (1, interrupted_payload)],
+        )[1];
+        assert_eq!(replay_response, retry_response);
+        assert_eq!(snapshots(), 4, "replay creates no additional object");
+        assert_eq!(snapshot_counter(second_address), 3);
+    }
+
     second_shutdown.send(()).unwrap();
     second_thread.join().unwrap().unwrap();
     let _ = fs::remove_dir_all(root);
