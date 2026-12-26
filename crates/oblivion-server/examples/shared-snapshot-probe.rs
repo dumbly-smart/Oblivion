@@ -13,6 +13,7 @@ use oblivion_server::invocation::sign_request;
 use oblivion_store::{
     CheckpointAnchor, MAX_SNAPSHOT_BYTES, MemoryBackend, PathOram, TrustedCheckpoint,
 };
+use rand::{RngCore, rngs::OsRng};
 use rcgen::{
     BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     KeyUsagePurpose,
@@ -26,7 +27,7 @@ use std::{
     net::{SocketAddr, TcpListener},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
     sync::mpsc,
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -35,11 +36,263 @@ use zeroize::Zeroizing;
 
 const SCHEMA_VERSION: u32 = 1;
 const SLOT: &str = "probe-state-v1";
+const WITNESS_BOOTSTRAP_MAGIC: &[u8; 4] = b"OBWB";
+const WITNESS_READINESS_MAGIC: &[u8; 4] = b"OBWR";
+const WITNESS_BOOTSTRAP_BYTES: usize = 4 + 1 + 1 + 32;
+const WITNESS_READINESS_BYTES: usize = 4 + 1 + 2 + 4;
+const CHILD_WAIT: Duration = Duration::from_secs(10);
 
 fn main() {
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--witness-child")
+    {
+        if let Err(error) = run_witness_child() {
+            eprintln!("witness child failed: {error}");
+            std::process::exit(2);
+        }
+        return;
+    }
     if let Err(error) = run() {
         eprintln!("shared snapshot probe failed: {error}");
         std::process::exit(1);
+    }
+}
+
+fn run_witness_child() -> Result<(), Box<dyn std::error::Error>> {
+    if env::args_os().count() != 2 {
+        return Err("invalid witness child arguments".into());
+    }
+    let stdin = std::io::stdin();
+    let bootstrap = {
+        let mut input = stdin.lock();
+        read_witness_bootstrap(&mut input)?
+    };
+    let database_path = Path::new("witness.sqlite");
+    ensure_database_state(database_path, bootstrap.require_existing_database)?;
+    let tls = mtls_server_config_from_pem(
+        Path::new("witness-cert.pem"),
+        Path::new("witness-key.pem"),
+        Path::new("ca.pem"),
+    )?;
+    let authorization = ClientAuthorizationPolicy::from_file(Path::new("authorization.json"))?;
+    let database = AnchorDatabase::open(database_path, bootstrap.master_key)?;
+    fs::set_permissions(database_path, fs::Permissions::from_mode(0o600))?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let pid = std::process::id();
+    let frame = witness_readiness_frame(address, pid)?;
+    std::io::stdout().lock().write_all(&frame)?;
+    std::io::stdout().lock().flush()?;
+
+    let (shutdown, receiver) = mpsc::channel();
+    let control = thread::spawn(move || {
+        let mut stdin = stdin.lock();
+        let mut byte = [0; 1];
+        let _ = stdin.read(&mut byte);
+        let _ = shutdown.send(());
+    });
+    let result = serve_mtls_with_shutdown(listener, database, tls, authorization, receiver);
+    let _ = control.join();
+    result?;
+    Ok(())
+}
+
+fn ensure_database_state(path: &Path, require_existing_database: bool) -> std::io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() && !metadata.file_type().is_symlink() => {
+            Ok(())
+        }
+        Ok(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "witness database must be a regular file",
+        )),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound && !require_existing_database =>
+        {
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "required witness database is missing",
+        )),
+        Err(error) => Err(error),
+    }
+}
+
+fn read_witness_bootstrap(
+    input: &mut impl Read,
+) -> Result<WitnessBootstrap, Box<dyn std::error::Error>> {
+    let mut frame = Zeroizing::new([0; WITNESS_BOOTSTRAP_BYTES]);
+    input.read_exact(&mut *frame)?;
+    if &frame[..4] != WITNESS_BOOTSTRAP_MAGIC || frame[4] != 1 || frame[5] > 1 {
+        return Err("invalid witness bootstrap frame".into());
+    }
+    let mut master_key = Zeroizing::new([0; 32]);
+    master_key.copy_from_slice(&frame[6..]);
+    Ok(WitnessBootstrap {
+        require_existing_database: frame[5] == 1,
+        master_key,
+    })
+}
+
+struct WitnessBootstrap {
+    require_existing_database: bool,
+    master_key: Zeroizing<[u8; 32]>,
+}
+
+fn witness_bootstrap_frame(
+    require_existing_database: bool,
+    key: &[u8; 32],
+) -> Zeroizing<[u8; WITNESS_BOOTSTRAP_BYTES]> {
+    let mut frame = Zeroizing::new([0; WITNESS_BOOTSTRAP_BYTES]);
+    frame[..4].copy_from_slice(WITNESS_BOOTSTRAP_MAGIC);
+    frame[4] = 1;
+    frame[5] = u8::from(require_existing_database);
+    frame[6..].copy_from_slice(key);
+    frame
+}
+
+fn witness_readiness_frame(
+    address: SocketAddr,
+    pid: u32,
+) -> Result<[u8; WITNESS_READINESS_BYTES], Box<dyn std::error::Error>> {
+    let port = match address {
+        SocketAddr::V4(address) if address.ip().is_loopback() => address.port(),
+        _ => return Err("witness child bound an unexpected address".into()),
+    };
+    if port == 0 || pid == 0 {
+        return Err("witness readiness fields must be nonzero".into());
+    }
+    let mut frame = [0; WITNESS_READINESS_BYTES];
+    frame[..4].copy_from_slice(WITNESS_READINESS_MAGIC);
+    frame[4] = 1;
+    frame[5..7].copy_from_slice(&port.to_be_bytes());
+    frame[7..11].copy_from_slice(&pid.to_be_bytes());
+    Ok(frame)
+}
+
+fn parse_witness_readiness(frame: &[u8]) -> Result<(SocketAddr, u32), Box<dyn std::error::Error>> {
+    if frame.len() != WITNESS_READINESS_BYTES
+        || &frame[..4] != WITNESS_READINESS_MAGIC
+        || frame[4] != 1
+    {
+        return Err("invalid witness readiness frame".into());
+    }
+    let port = u16::from_be_bytes(frame[5..7].try_into()?);
+    let pid = u32::from_be_bytes(frame[7..11].try_into()?);
+    if port == 0 || pid == 0 {
+        return Err("witness readiness fields must be nonzero".into());
+    }
+    Ok((SocketAddr::from(([127, 0, 0, 1], port)), pid))
+}
+
+fn spawn_witness_process(
+    executable: &Path,
+    private_run: &Path,
+    key: &[u8; 32],
+    require_existing_database: bool,
+) -> Result<WitnessProcessGuard, Box<dyn std::error::Error>> {
+    if require_existing_database {
+        let metadata = fs::symlink_metadata(private_run.join("witness.sqlite"))?;
+        if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+            return Err("restarted witness database is not a regular file".into());
+        }
+    }
+    let child = Command::new(executable)
+        .arg("--witness-child")
+        .current_dir(private_run)
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let pid = child.id();
+    let mut guard = WitnessProcessGuard {
+        child: Some(child),
+        input: None,
+        address: None,
+        pid,
+    };
+    let child = guard.child.as_mut().ok_or("witness child unavailable")?;
+    let mut input = child.stdin.take().ok_or("witness stdin unavailable")?;
+    let mut output = child.stdout.take().ok_or("witness stdout unavailable")?;
+    let bootstrap = witness_bootstrap_frame(require_existing_database, key);
+    input.write_all(&bootstrap[..])?;
+    input.flush()?;
+    guard.input = Some(input);
+
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let mut frame = [0; WITNESS_READINESS_BYTES];
+        let result = output
+            .read_exact(&mut frame)
+            .map_err(|_| "witness readiness read failed")
+            .and_then(|()| {
+                parse_witness_readiness(&frame).map_err(|_| "witness readiness frame invalid")
+            });
+        let _ = sender.send(result);
+    });
+    match receiver.recv_timeout(CHILD_WAIT) {
+        Ok(Ok((address, reported_pid))) if reported_pid == pid => {
+            guard.address = Some(address);
+            Ok(guard)
+        }
+        Ok(Ok(_)) => Err("witness readiness PID mismatch".into()),
+        Ok(Err(_)) => Err("witness child failed before readiness".into()),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err("witness readiness timed out".into()),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err("witness readiness channel closed".into()),
+    }
+}
+
+struct WitnessProcessGuard {
+    child: Option<Child>,
+    input: Option<ChildStdin>,
+    address: Option<SocketAddr>,
+    pid: u32,
+}
+
+impl WitnessProcessGuard {
+    fn address(&self) -> Result<SocketAddr, Box<dyn std::error::Error>> {
+        self.address
+            .ok_or_else(|| "witness address unavailable".into())
+    }
+
+    fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    fn stop(&mut self) -> Result<i32, Box<dyn std::error::Error>> {
+        self.input.take();
+        let deadline = Instant::now() + CHILD_WAIT;
+        loop {
+            let child = self.child.as_mut().ok_or("witness child already stopped")?;
+            if let Some(status) = child.try_wait()? {
+                self.child = None;
+                if !status.success() {
+                    return Err("witness child did not stop cleanly".into());
+                }
+                return Ok(status.code().unwrap_or(-1));
+            }
+            if Instant::now() >= deadline {
+                let child = self.child.as_mut().ok_or("witness child unavailable")?;
+                let _ = child.kill();
+                let _ = child.wait();
+                self.child = None;
+                return Err("witness shutdown timed out; child was terminated".into());
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for WitnessProcessGuard {
+    fn drop(&mut self) {
+        self.input.take();
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -56,8 +309,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "source": Value::Null,
         "host": Value::Null,
         "mount": Value::Null,
+        "parent_pid": std::process::id(),
+        "witness_processes": [],
         "topology": "same_host",
-        "witness_restart_kind": "same_database_and_key_service_thread_restart",
+        "witness_restart_kind": "same_database_and_key_process_restart",
         "started_utc": unix_seconds(),
         "actions": [],
         "outcome": "running",
@@ -191,26 +446,29 @@ fn execute_probe(
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
-    let authorization = ClientAuthorizationPolicy::from_json(format!(
+    let authorization_json = format!(
         "{{\"version\":1,\"clients\":[{{\"certificate_sha256\":\"{fingerprint}\",\"slots\":[\"{SLOT}\"]}}]}}"
-    ).as_bytes())?;
-    let database_path = private_run.join("witness.sqlite");
-    let anchor_key = [0x6d; 32];
-    let start_witness = || -> Result<_, Box<dyn std::error::Error>> {
-        let listener = TcpListener::bind("127.0.0.1:0")?;
-        let address = listener.local_addr()?;
-        let tls = mtls_server_config_from_pem(&server_cert_path, &server_key_path, &ca_path)?;
-        let database = AnchorDatabase::open(&database_path, Zeroizing::new(anchor_key))?;
-        let policy = authorization.clone();
-        let (shutdown, receiver) = mpsc::channel();
-        Ok(WitnessGuard {
-            address,
-            shutdown: Some(shutdown),
-            thread: Some(thread::spawn(move || {
-                serve_mtls_with_shutdown(listener, database, tls, policy, receiver)
-                    .map_err(|error| error.to_string())
-            })),
-        })
+    );
+    ClientAuthorizationPolicy::from_json(authorization_json.as_bytes())?;
+    let authorization_path = private_run.join("authorization.json");
+    let mut authorization_file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&authorization_path)?;
+    authorization_file.write_all(authorization_json.as_bytes())?;
+    authorization_file.sync_all()?;
+    drop(authorization_file);
+    let mut anchor_key = Zeroizing::new([0; 32]);
+    OsRng.try_fill_bytes(&mut *anchor_key)?;
+    let executable = env::current_exe()?;
+    let start_witness = |require_existing_database| {
+        spawn_witness_process(
+            &executable,
+            private_run,
+            &anchor_key,
+            require_existing_database,
+        )
     };
     let server_bin = env::var_os("OBLIVION_SERVER_BIN")
         .ok_or("OBLIVION_SERVER_BIN must name the built oblivion-server executable")?;
@@ -226,8 +484,17 @@ fn execute_probe(
     let mut fresh_payload = payload;
     let fresh_token = sign_request(&mut fresh_payload, 0, [0x44; 16], &signing_key);
 
-    let mut witness_a = start_witness()?;
-    let a_addr = witness_a.address;
+    let mut witness_a = start_witness(false)?;
+    let a_addr = witness_a.address()?;
+    let a_pid = witness_a.pid();
+    let mut readiness_anchor =
+        invocation_client(a_addr, &ca_path, &client_cert_path, &client_key_path)?;
+    if CheckpointAnchor::load(&mut readiness_anchor)?.is_some()
+        || readiness_anchor.load(&first_token)?.is_some()
+    {
+        return Err("fresh witness unexpectedly contains anchored state".into());
+    }
+    drop(readiness_anchor);
     let started = Instant::now();
     let first = run_worker(
         &server_bin,
@@ -251,6 +518,16 @@ fn execute_probe(
         return Err("first invocation assertions failed".into());
     }
     let first_snapshot = first_receipt.snapshot_id().to_owned();
+    let mut first_inspector =
+        invocation_client(a_addr, &ca_path, &client_cert_path, &client_key_path)?;
+    let first_checkpoint =
+        CheckpointAnchor::load(&mut first_inspector)?.ok_or("first checkpoint missing")?;
+    if first_checkpoint.generation() != 1 || first_checkpoint.snapshot_id() != first_snapshot {
+        return Err("first checkpoint does not match the committed receipt".into());
+    }
+    let first_secret = first_checkpoint.secret_handle().to_vec();
+    drop(first_checkpoint);
+    drop(first_inspector);
     let objects1 = object_evidence(
         &shared_root.join(format!("slot-{SLOT}")),
         std::slice::from_ref(&first_snapshot),
@@ -260,13 +537,50 @@ fn execute_probe(
     }
     append_action(
         evidence,
-        json!({"name":"worker_a_commit","elapsed_us":started.elapsed().as_micros(),"worker":"a1","ready":true,"exit_code":0,"generation":1,"assertions":{"counter_is_1":true,"generation_is_1":true,"one_snapshot":objects1.len()==1},"objects":objects1}),
+        json!({"name":"worker_a_commit","elapsed_us":started.elapsed().as_micros(),"worker":"a1","witness_pid":a_pid,"authenticated_witness_ready":true,"ready":true,"exit_code":0,"generation":1,"assertions":{"counter_is_1":true,"generation_is_1":true,"one_snapshot":objects1.len()==1},"objects":objects1}),
     );
     drop(first_receipt);
-    witness_a.stop()?;
+    let a_exit_code = witness_a.stop()?;
+    evidence["witness_processes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "stage": "before_restart",
+            "pid": a_pid,
+            "exit_code": a_exit_code,
+        }));
 
-    let mut witness_b = start_witness()?;
-    let b_addr = witness_b.address;
+    let mut witness_b = start_witness(true)?;
+    let b_addr = witness_b.address()?;
+    let b_pid = witness_b.pid();
+    let mut continuity_anchor =
+        invocation_client(b_addr, &ca_path, &client_cert_path, &client_key_path)?;
+    let continuity_checkpoint = CheckpointAnchor::load(&mut continuity_anchor)?
+        .ok_or("checkpoint missing after witness process restart")?;
+    let continuity_receipt = continuity_anchor
+        .load(&first_token)?
+        .ok_or("receipt missing after witness process restart")?;
+    let continuity_ok = continuity_checkpoint.generation() == 1
+        && continuity_checkpoint.snapshot_id() == first_snapshot
+        && continuity_checkpoint.secret_handle() == first_secret
+        && continuity_receipt.response() == first
+        && continuity_receipt.generation() == 1
+        && continuity_receipt.snapshot_id() == first_snapshot;
+    drop(continuity_receipt);
+    drop(continuity_checkpoint);
+    drop(continuity_anchor);
+    if !continuity_ok {
+        return Err("witness process restart changed anchored state".into());
+    }
+    evidence["witness_processes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "stage": "after_restart",
+            "pid": b_pid,
+            "database_reopened": true,
+            "checkpoint_and_receipt_continuity": true,
+        }));
     let started = Instant::now();
     let replay = run_worker(
         &server_bin,
@@ -302,7 +616,7 @@ fn execute_probe(
     }
     append_action(
         evidence,
-        json!({"name":"witness_restart_and_b_replay","elapsed_us":started.elapsed().as_micros(),"worker":"b1","ready":true,"exit_code":0,"generation":1,"assertions":{"response_identical":true,"generation_unchanged":true,"object_set_unchanged":object_set_unchanged},"objects":objects2}),
+        json!({"name":"witness_restart_and_b_replay","elapsed_us":started.elapsed().as_micros(),"worker":"b1","witness_pid":b_pid,"ready":true,"exit_code":0,"generation":1,"assertions":{"response_identical":true,"generation_unchanged":true,"object_set_unchanged":object_set_unchanged,"checkpoint_and_receipt_continuity":true},"objects":objects2}),
     );
     if snapshot_counter(
         b_addr,
@@ -528,33 +842,16 @@ fn execute_probe(
             }),
         );
     }
-    witness_b.stop()?;
+    let b_exit_code = witness_b.stop()?;
+    evidence["witness_processes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "stage": "after_probe",
+            "pid": b_pid,
+            "exit_code": b_exit_code,
+        }));
     Ok(())
-}
-
-struct WitnessGuard {
-    address: SocketAddr,
-    shutdown: Option<mpsc::Sender<()>>,
-    thread: Option<thread::JoinHandle<Result<(), String>>>,
-}
-impl WitnessGuard {
-    fn stop(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        if let Some(shutdown) = self.shutdown.take() {
-            let _ = shutdown.send(());
-        }
-        if let Some(thread) = self.thread.take() {
-            thread
-                .join()
-                .map_err(|_| "witness thread panicked")?
-                .map_err(|_| "witness thread failed")?;
-        }
-        Ok(())
-    }
-}
-impl Drop for WitnessGuard {
-    fn drop(&mut self) {
-        let _ = self.stop();
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -918,6 +1215,8 @@ fn verify_witness_state(
 #[cfg(test)]
 mod startup_observation_tests {
     use super::*;
+    use oblivion_store::{CheckpointAnchorRecord, TRUSTED_CHECKPOINT_HANDLE_BYTES};
+    use std::io::Cursor;
 
     #[test]
     fn only_expected_pre_ready_nonzero_exits_are_accepted() {
@@ -987,6 +1286,87 @@ mod startup_observation_tests {
             classify_startup_stderr(b"unrelated failure with private path"),
             FailureCause::Other
         );
+    }
+
+    #[test]
+    fn witness_bootstrap_rejects_truncation_and_malformed_fields() {
+        let key = [0x39; 32];
+        let valid = witness_bootstrap_frame(true, &key);
+        let received = read_witness_bootstrap(&mut Cursor::new(valid.as_ref())).unwrap();
+        assert!(received.require_existing_database);
+        assert_eq!(&*received.master_key, &key);
+        assert!(read_witness_bootstrap(&mut Cursor::new(&valid[..valid.len() - 1])).is_err());
+
+        let mut bad_magic = *valid;
+        bad_magic[0] ^= 0xff;
+        assert!(read_witness_bootstrap(&mut Cursor::new(bad_magic)).is_err());
+        let mut bad_version = *valid;
+        bad_version[4] = 2;
+        assert!(read_witness_bootstrap(&mut Cursor::new(bad_version)).is_err());
+        let mut bad_flag = *valid;
+        bad_flag[5] = 2;
+        assert!(read_witness_bootstrap(&mut Cursor::new(bad_flag)).is_err());
+    }
+
+    #[test]
+    fn witness_readiness_is_fixed_shape_and_rejects_malformed_frames() {
+        let address: SocketAddr = "127.0.0.1:43123".parse().unwrap();
+        let frame = witness_readiness_frame(address, 1234).unwrap();
+        assert_eq!(parse_witness_readiness(&frame).unwrap(), (address, 1234));
+        assert!(parse_witness_readiness(&frame[..frame.len() - 1]).is_err());
+        let mut bad_magic = frame;
+        bad_magic[0] ^= 0xff;
+        assert!(parse_witness_readiness(&bad_magic).is_err());
+        let mut bad_version = frame;
+        bad_version[4] = 2;
+        assert!(parse_witness_readiness(&bad_version).is_err());
+        let mut zero_port = frame;
+        zero_port[5..7].fill(0);
+        assert!(parse_witness_readiness(&zero_port).is_err());
+        let mut zero_pid = frame;
+        zero_pid[7..11].fill(0);
+        assert!(parse_witness_readiness(&zero_pid).is_err());
+    }
+
+    #[test]
+    fn restart_requires_existing_regular_database_and_rejects_wrong_key_state() {
+        let root = env::temp_dir().join(format!("oblivion-probe-db-{}", random_suffix()));
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let database_path = root.join("witness.sqlite");
+        assert!(ensure_database_state(&database_path, false).is_ok());
+        assert!(ensure_database_state(&database_path, true).is_err());
+
+        let key = [0x51; 32];
+        let mut secret = [0; TRUSTED_CHECKPOINT_HANDLE_BYTES];
+        secret[..8].copy_from_slice(b"OBLTRST1");
+        secret[8..16].copy_from_slice(&1u64.to_le_bytes());
+        secret[16..24].copy_from_slice(&48u64.to_le_bytes());
+        secret[24..56].fill(0x72);
+        secret[56..].fill(0xa5);
+        {
+            let mut database = AnchorDatabase::open(&database_path, Zeroizing::new(key)).unwrap();
+            database
+                .checkpoint_anchor("probe-test")
+                .unwrap()
+                .compare_and_swap(
+                    None,
+                    CheckpointAnchorRecord::new("snapshot-test", &secret).unwrap(),
+                )
+                .unwrap();
+        }
+        assert!(ensure_database_state(&database_path, true).is_ok());
+        let mut wrong_key =
+            AnchorDatabase::open(&database_path, Zeroizing::new([0x52; 32])).unwrap();
+        assert!(
+            wrong_key
+                .checkpoint_anchor("probe-test")
+                .unwrap()
+                .load()
+                .is_err()
+        );
+        drop(wrong_key);
+        fs::remove_dir_all(root).unwrap();
     }
 }
 

@@ -1,9 +1,10 @@
 # Shared snapshot recovery probe
 
 The `shared-snapshot-probe` example exercises the real `oblivion-server`
-executor worker against a loopback mTLS witness and an operator-selected
-shared snapshot directory. The shell wrapper builds the server binary and the
-probe with Cargo's locked dependency graph, then invokes the probe:
+executor worker against a loopback mTLS witness child process and an
+operator-selected shared snapshot directory. The shell wrapper builds the
+server binary and the probe with Cargo's locked dependency graph, then invokes
+the probe:
 
 ```sh
 mkdir -p /mnt/oblivion-probe/shared /var/tmp/oblivion-probe/private
@@ -27,12 +28,18 @@ The probe runs four actual worker stages:
 1. Worker A performs a signed stateful invocation. The probe checks response
    counter 1, witness generation 1, exactly one published encrypted snapshot,
    and restored ORAM state containing counter 1.
-2. It stops and restarts the witness service thread with the same database
-   file and key. This is not a separate witness-process restart.
-   Worker B starts with a different private state directory and replays the
-   original signed request. The probe checks byte-identical response, the
-   same receipt generation and snapshot ID, and an unchanged shared object
-   set.
+2. It stops witness process A through a private pipe-EOF shutdown and requires
+   a clean zero exit. It starts witness process B with a new PID, the same
+   SQLite file, the same TLS identity, and the same master key. The database
+   key is sent through a fixed versioned stdin bootstrap and held in zeroizing
+   buffers; it is not passed in arguments or environment variables. The child
+   reports its loopback port and PID in a fixed readiness frame. Before a
+   worker starts, an authenticated mTLS request checks that the checkpoint,
+   snapshot ID, secret handle, and stored receipt survived the process
+   restart. Worker B then starts with a different private state directory and
+   replays the original signed request. The probe checks byte-identical
+   response, the same receipt generation and snapshot ID, and an unchanged
+   shared object set.
 3. A new signed request advances state through B. The probe checks response
    counter 2, generation 2, two retained snapshots, and restored ORAM state
    containing counter 2.
@@ -74,7 +81,8 @@ The JSON report uses `schema_version: 1`. It records:
   worker binaries.
 - Host OS, kernel release, architecture, effective UID and effective GID.
 - Filesystem type, mount ID, and only allowlisted mount flags.
-- `topology: "same_host"` and the kind of witness service-thread restart.
+- `topology: "same_host"`, parent PID, both witness child PIDs, clean process
+  exit codes, and the witness process restart kind.
 - Six named actions: four successful recovery stages and two fail-closed
   fault cases. They include elapsed microseconds, worker label, readiness or
   pre-ready EOF, process status, observed generation where applicable,
@@ -92,10 +100,12 @@ from one run, not a statistical estimate.
 ## Scope and cleanup
 
 A successful run proves only that this sequence worked for the observed
-single-host filesystem, local process boundary, and recorded binaries. A
-`tmpfs` result is not evidence about disk persistence. A local directory is
-not evidence about NFS, SMB, FUSE, cross-host visibility, UID mapping, crash
-durability, network partitions, storage restart, or concurrent-host behavior.
+single-host filesystem, local process boundary, and recorded binaries. The
+child process restart demonstrates graceful process exit and SQLite reopen;
+it does not simulate an abrupt crash or power loss. A `tmpfs` result is not
+evidence about disk persistence. A local directory is not evidence about NFS,
+SMB, FUSE, cross-host visibility, UID mapping, crash durability, network
+partitions, storage restart, or concurrent-host behavior.
 The probe checks one missing-object and one single-byte integrity-failure
 fixture. It does not inject arbitrary storage deletion races, permission
 changes, or network failures. Those require separate disposable fixtures and

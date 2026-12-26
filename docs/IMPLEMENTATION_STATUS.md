@@ -4,19 +4,22 @@
 
 Added `scripts/probe-shared-snapshots.sh` and the standalone
 `shared-snapshot-probe` example. It uses actual executor worker processes,
-distinct worker-local state directories, a loopback mTLS witness service
-thread restarted against the same database file and key, and the configured
-shared snapshot directory. Six actions verify counter/generation 1, exact
-replay after the thread restart, counter/generation 2, replay of the old
+distinct worker-local state directories, and a loopback mTLS witness child
+process restarted against the same database file and key. The probe uses the
+configured shared snapshot directory. Six actions verify counter/generation 1, exact
+replay after the process restart, counter/generation 2, replay of the old
 request without rollback, and missing/tampered witness-named object failures
 despite a valid generation-2 copy in each local directory. Each fault is
 followed by a healthy replay. The evidence schema is versioned JSON and omits
 raw paths, credentials, payloads, handles, and process logs. See
 [the operator probe guide](SHARED_SNAPSHOT_VALIDATION.md).
 
-The complete probe passed against fresh local `tmpfs` roots. A clean-source
-run from `20c8ddeec` is preserved in the
-[raw evidence bundle](../experiments/results/shared-snapshot-recovery-probe-20261226/).
+The complete process probe passed against fresh local `tmpfs` roots with two
+witness child PIDs and clean A/B exits. It verified the checkpoint handle and
+receipt across database reopen before starting the replacement worker. A
+clean-source evidence run will be preserved separately after this commit. The
+earlier six-action service-thread run from `20c8ddeec` remains in the
+[thread evidence bundle](../experiments/results/shared-snapshot-recovery-thread-20261226/).
 The evidence says `same_host`; it does not demonstrate disk crash durability,
 NFS/SMB/FUSE behavior, separate hosts, cross-host UID mapping, network
 partitions, arbitrary storage failure, or high availability. The fault
@@ -24,12 +27,11 @@ campaign detected and fixed a harness lease-contention false positive before
 the passing run.
 
 Probe source checks passed `cargo fmt --all --check`, warning-denied server
-Clippy across all targets, shell syntax validation, two example classifier
-tests, and `git diff --check`. The complete server suite passed: 2 library, 18
-binary, 4 epoch-sweep, and 25 pipeline tests. The full workspace suite was not
-rerun. Fault injection covers one missing current object and one single-byte
-tampered current object; other storage and network fault classes remain
-untested.
+Clippy across all targets, shell syntax validation, five example tests, and
+`git diff --check`. The complete server suite passed: 2 library, 18 binary, 4
+epoch-sweep, and 25 pipeline tests. The full workspace suite was not rerun.
+Fault injection covers one missing current object and one single-byte tampered
+current object; other storage and network fault classes remain untested.
 
 ## 2026-12-26: shared snapshot recovery for remote invocation workers
 

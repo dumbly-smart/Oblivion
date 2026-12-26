@@ -22,12 +22,12 @@ The shared path is append-only while workers run. Snapshot files are mode
 0600, so cross-host workers need compatible effective UID mappings. Local
 filesystem tests do not verify NFS, SMB, FUSE, cross-host failures, or
 availability. A reusable local operator probe now creates distinct worker
-state directories, restarts the witness service thread, checks a stateful
-commit, replay, second commit, old replay, and two fail-closed snapshot fault
-cases, and writes versioned redacted JSON evidence.
-The full sequence passed on this host's `tmpfs`; the evidence explicitly says
-`same_host`. The clean-source run is retained in the
-[raw evidence bundle](../experiments/results/shared-snapshot-recovery-probe-20261226/).
+state directories, restarts the witness as a separate child process, checks a
+stateful commit, replay, second commit, old replay, and two fail-closed
+snapshot fault cases, and writes versioned redacted JSON evidence. The full
+sequence passed on this host's `tmpfs`; the evidence explicitly says
+`same_host`. The earlier service-thread run is retained in the
+[thread evidence bundle](../experiments/results/shared-snapshot-recovery-thread-20261226/).
 See [the probe guide](SHARED_SNAPSHOT_VALIDATION.md). Real NFS,
 SMB, FUSE, separate-host, network-partition, crash-durability, and storage-
 failure validation remains deployment-dependent and must be reported
@@ -41,11 +41,13 @@ followed by a healthy replay, with checkpoint, receipt, object-set, and ORAM
 counter invariants rechecked. These are disposable local tests; they do not
 simulate a storage server or network failure.
 
-**Next engineering action:** run the probe on the intended shared filesystem
-and on two separate hosts when those deployment resources are available.
+**Next engineering action:** preserve a clean process-restart receipt after
+the implementation commit, then run the probe on the intended shared
+filesystem and on two separate hosts when those deployment resources are
+available.
 Record UID mapping, mount behavior, failure handling, and crash durability
-separately. Local filesystem and service-thread restart evidence cannot
-substitute for those deployment checks.
+separately. Local filesystem evidence cannot substitute for those deployment
+checks.
 
 Witness replication, hardware anti-rollback, real TEE protection, SSE
 transaction composition, and arbitrary external effects remain separate
