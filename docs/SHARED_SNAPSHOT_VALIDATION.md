@@ -27,7 +27,8 @@ The probe runs four actual worker stages:
 1. Worker A performs a signed stateful invocation. The probe checks response
    counter 1, witness generation 1, exactly one published encrypted snapshot,
    and restored ORAM state containing counter 1.
-2. It stops and restarts the witness process with the same database and key.
+2. It stops and restarts the witness service thread with the same database
+   file and key. This is not a separate witness-process restart.
    Worker B starts with a different private state directory and replays the
    original signed request. The probe checks byte-identical response, the
    same receipt generation and snapshot ID, and an unchanged shared object
@@ -38,6 +39,25 @@ The probe runs four actual worker stages:
 4. A newly started worker replays the original request. The probe checks the
    byte-identical original response, generation 2, and no rollback or object
    deletion.
+5. A missing-object fixture contains only the historical generation-1 shared
+   snapshot while the worker-local state directory contains a valid
+   generation-2 copy. The worker must exit before readiness with the
+   allowlisted missing-object cause. A healthy replay through the original
+   shared root must still succeed afterward.
+6. A tampered-object fixture contains a byte-flipped generation-2 shared
+   object and a valid generation-2 worker-local copy. The worker must exit
+   before readiness with the allowlisted integrity cause. Another healthy
+   replay through the original shared root must still succeed afterward.
+
+The two fault slots are created under the private run directory. The
+operator-selected shared root is read as the source for fixture copies and is
+not modified by fault injection. Before and after each failure, the probe
+checks the witness checkpoint generation, snapshot ID and secret handle, both
+stored receipt responses, absence of a fresh receipt, the original two-object
+set, and restored ORAM counter. It does not export private stderr; a bounded
+stderr buffer is used only to classify the expected cause. The fault observer
+rejects timeout, signal termination, readiness output, zero exit, and an
+unrelated failure.
 
 The worker readiness and request/response pipe protocol have bounded waits;
 the probe terminates and reaps a worker on failure. The loopback witness has a
@@ -54,10 +74,11 @@ The JSON report uses `schema_version: 1`. It records:
   worker binaries.
 - Host OS, kernel release, architecture, effective UID and effective GID.
 - Filesystem type, mount ID, and only allowlisted mount flags.
-- `topology: "same_host"` and the kind of witness restart.
-- Four named actions with elapsed microseconds, worker label, readiness,
-  process exit code, observed generation, Boolean assertions, and a sorted
-  snapshot object list.
+- `topology: "same_host"` and the kind of witness service-thread restart.
+- Six named actions: four successful recovery stages and two fail-closed
+  fault cases. They include elapsed microseconds, worker label, readiness or
+  pre-ready EOF, process status, observed generation where applicable,
+  Boolean assertions, and the successful stages' sorted object lists.
 - Snapshot basenames, byte lengths, numeric UID/GID, permission bits, and
   SHA-256 hashes.
 - Overall outcome and an allowlisted failure code.
@@ -75,9 +96,10 @@ single-host filesystem, local process boundary, and recorded binaries. A
 `tmpfs` result is not evidence about disk persistence. A local directory is
 not evidence about NFS, SMB, FUSE, cross-host visibility, UID mapping, crash
 durability, network partitions, storage restart, or concurrent-host behavior.
-The probe does not inject storage deletion, corruption, permission changes, or
-network failures. Those require separate disposable fixtures and explicit
-deployment evidence.
+The probe checks one missing-object and one single-byte integrity-failure
+fixture. It does not inject arbitrary storage deletion races, permission
+changes, or network failures. Those require separate disposable fixtures and
+explicit deployment evidence.
 
 The probe leaves its shared slot and private run directory in place. This is
 deliberate: shared snapshot storage is append-only while workers are active,

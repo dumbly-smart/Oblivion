@@ -10,18 +10,21 @@ use oblivion_anchor::{
 };
 use oblivion_batcher::{ENVELOPE_BYTES, Endpoint, Envelope, PAYLOAD_BYTES};
 use oblivion_server::invocation::sign_request;
-use oblivion_store::{CheckpointAnchor, MemoryBackend, PathOram, TrustedCheckpoint};
+use oblivion_store::{
+    CheckpointAnchor, MAX_SNAPSHOT_BYTES, MemoryBackend, PathOram, TrustedCheckpoint,
+};
 use rcgen::{
     BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     KeyUsagePurpose,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::os::unix::process::ExitStatusExt;
 use std::{
     env, fs,
-    io::{Read, Write},
+    io::{Read, Seek, SeekFrom, Write},
     net::{SocketAddr, TcpListener},
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
@@ -54,7 +57,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "host": Value::Null,
         "mount": Value::Null,
         "topology": "same_host",
-        "witness_restart_kind": "same_database_and_key_process_restart",
+        "witness_restart_kind": "same_database_and_key_service_thread_restart",
         "started_utc": unix_seconds(),
         "actions": [],
         "outcome": "running",
@@ -220,6 +223,8 @@ fn execute_probe(
     let warmup = [0; PAYLOAD_BYTES];
     let mut next_payload = payload;
     let next_token = sign_request(&mut next_payload, 0, [0x43; 16], &signing_key);
+    let mut fresh_payload = payload;
+    let fresh_token = sign_request(&mut fresh_payload, 0, [0x44; 16], &signing_key);
 
     let mut witness_a = start_witness()?;
     let a_addr = witness_a.address;
@@ -246,7 +251,13 @@ fn execute_probe(
         return Err("first invocation assertions failed".into());
     }
     let first_snapshot = first_receipt.snapshot_id().to_owned();
-    let objects1 = object_evidence(&shared_root.join(format!("slot-{SLOT}")))?;
+    let objects1 = object_evidence(
+        &shared_root.join(format!("slot-{SLOT}")),
+        std::slice::from_ref(&first_snapshot),
+    )?;
+    if objects1.len() != 1 {
+        return Err("first commit did not create exactly one known snapshot".into());
+    }
     append_action(
         evidence,
         json!({"name":"worker_a_commit","elapsed_us":started.elapsed().as_micros(),"worker":"a1","ready":true,"exit_code":0,"generation":1,"assertions":{"counter_is_1":true,"generation_is_1":true,"one_snapshot":objects1.len()==1},"objects":objects1}),
@@ -281,7 +292,10 @@ fn execute_probe(
     }
     drop(replay_receipt);
     drop(inspect);
-    let objects2 = object_evidence(&shared_root.join(format!("slot-{SLOT}")))?;
+    let objects2 = object_evidence(
+        &shared_root.join(format!("slot-{SLOT}")),
+        std::slice::from_ref(&first_snapshot),
+    )?;
     let object_set_unchanged = json!(objects2) == evidence["actions"][0]["objects"];
     if !object_set_unchanged {
         return Err("snapshot object set changed during replay".into());
@@ -322,12 +336,27 @@ fn execute_probe(
     {
         return Err("second invocation assertions failed".into());
     }
+    let current_snapshot = next_receipt.snapshot_id().to_owned();
     drop(next_receipt);
     drop(inspect);
-    let objects3 = object_evidence(&shared_root.join(format!("slot-{SLOT}")))?;
-    if objects3.len() != 2 {
+    let objects3 = object_evidence(
+        &shared_root.join(format!("slot-{SLOT}")),
+        &[first_snapshot.clone(), current_snapshot.clone()],
+    )?;
+    if objects3.len() != 2 || current_snapshot == first_snapshot {
         return Err("second invocation did not retain two snapshots".into());
     }
+    let checkpoint2 = CheckpointAnchor::load(&mut invocation_client(
+        b_addr,
+        &ca_path,
+        &client_cert_path,
+        &client_key_path,
+    )?)?
+    .ok_or("checkpoint missing after second invocation")?;
+    if checkpoint2.generation() != 2 || checkpoint2.snapshot_id() != current_snapshot {
+        return Err("checkpoint after second invocation is not generation two".into());
+    }
+    let checkpoint2_secret = checkpoint2.secret_handle().to_vec();
     if snapshot_counter(
         b_addr,
         &ca_path,
@@ -359,11 +388,146 @@ fn execute_probe(
     if old_replay != first {
         return Err("old request replay response differed".into());
     }
-    let objects4 = object_evidence(&shared_root.join(format!("slot-{SLOT}")))?;
+    let objects4 = object_evidence(
+        &shared_root.join(format!("slot-{SLOT}")),
+        &[first_snapshot.clone(), current_snapshot.clone()],
+    )?;
+    if json!(objects4) != json!(objects3) {
+        return Err("old replay changed the exact snapshot object set".into());
+    }
+    if snapshot_counter(
+        b_addr,
+        &ca_path,
+        &client_cert_path,
+        &client_key_path,
+        &shared_root.join(format!("slot-{SLOT}")),
+    )? != 2
+    {
+        return Err("old replay changed the current ORAM counter".into());
+    }
+    let mut final_anchor =
+        invocation_client(b_addr, &ca_path, &client_cert_path, &client_key_path)?;
+    let final_checkpoint =
+        CheckpointAnchor::load(&mut final_anchor)?.ok_or("checkpoint missing after old replay")?;
+    if final_checkpoint.generation() != 2
+        || final_checkpoint.snapshot_id() != current_snapshot
+        || final_checkpoint.secret_handle() != checkpoint2_secret
+    {
+        return Err("old replay changed the exact witness checkpoint".into());
+    }
+    let final_first_receipt = final_anchor
+        .load(&first_token)?
+        .ok_or("first receipt missing after old replay")?;
+    let final_next_receipt = final_anchor
+        .load(&next_token)?
+        .ok_or("second receipt missing after old replay")?;
+    if final_first_receipt.response() != first
+        || final_first_receipt.generation() != 1
+        || final_first_receipt.snapshot_id() != first_snapshot
+        || final_next_receipt.response() != second
+        || final_next_receipt.generation() != 2
+        || final_next_receipt.snapshot_id() != current_snapshot
+    {
+        return Err("old replay changed the exact witness receipts".into());
+    }
+    drop(final_first_receipt);
+    drop(final_next_receipt);
+    drop(final_checkpoint);
+    drop(final_anchor);
     append_action(
         evidence,
         json!({"name":"a_replay_after_b_advance","elapsed_us":started.elapsed().as_micros(),"worker":"a2","ready":true,"exit_code":0,"generation":2,"assertions":{"response_identical":true,"generation_not_rolled_back":true,"two_snapshots_retained":objects4.len()==2},"objects":objects4}),
     );
+
+    for scenario in [
+        FaultScenario::MissingCurrentObject,
+        FaultScenario::TamperedCurrentObject,
+    ] {
+        let started = Instant::now();
+        let observation = run_fault_scenario(
+            scenario,
+            &server_bin,
+            private_run,
+            shared_root,
+            b_addr,
+            &ca_path,
+            &client_cert_path,
+            &client_key_path,
+            &first_snapshot,
+            &current_snapshot,
+        )?;
+        let expected_cause = scenario.expected_cause();
+        let accepted = observation.expected_fail_closed(expected_cause);
+        if !accepted {
+            return Err(
+                "shared snapshot fault was not rejected with the expected startup observation"
+                    .into(),
+            );
+        }
+        verify_witness_state(
+            b_addr,
+            &ca_path,
+            &client_cert_path,
+            &client_key_path,
+            &shared_root.join(format!("slot-{SLOT}")),
+            &first_snapshot,
+            &current_snapshot,
+            &checkpoint2_secret,
+            &first,
+            &second,
+            &first_token,
+            &next_token,
+            &fresh_token,
+        )?;
+        let healthy = run_worker(
+            &server_bin,
+            private_run,
+            shared_root,
+            scenario.healthy_replay_label(),
+            scenario.healthy_replay_state(),
+            b_addr,
+            &ca_path,
+            &client_cert_path,
+            &client_key_path,
+            &[(0, warmup), (1, payload)],
+        )?;
+        if healthy.get(1) != Some(&first) {
+            return Err("healthy replay failed after a shared snapshot fault".into());
+        }
+        verify_witness_state(
+            b_addr,
+            &ca_path,
+            &client_cert_path,
+            &client_key_path,
+            &shared_root.join(format!("slot-{SLOT}")),
+            &first_snapshot,
+            &current_snapshot,
+            &checkpoint2_secret,
+            &first,
+            &second,
+            &first_token,
+            &next_token,
+            &fresh_token,
+        )?;
+        append_action(
+            evidence,
+            json!({
+                "name": scenario.action_name(),
+                "elapsed_us": started.elapsed().as_micros(),
+                "expected_fail_closed_startup": true,
+                "readiness": readiness_name(observation.readiness),
+                "process": process_json(observation.process),
+                "cause": cause_name(observation.cause),
+                "assertions": {"no_ready_byte": true,
+                    "nonzero_normal_exit": true,
+                    "expected_failure_cause": true,
+                    "checkpoint_generation_and_secret_unchanged": true,
+                    "receipts_unchanged_and_fresh_token_absent": true,
+                    "original_objects_and_counter_unchanged": true,
+                    "healthy_replay_succeeded": true}
+            }),
+        );
+    }
     witness_b.stop()?;
     Ok(())
 }
@@ -390,6 +554,439 @@ impl WitnessGuard {
 impl Drop for WitnessGuard {
     fn drop(&mut self) {
         let _ = self.stop();
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReadinessObservation {
+    Byte(u8),
+    Eof,
+    TimedOut,
+    ReadError,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ProcessObservation {
+    ExitCode(i32),
+    Signal,
+    TimedOut,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FailureCause {
+    MissingSnapshot,
+    SnapshotIntegrity,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum FaultScenario {
+    MissingCurrentObject,
+    TamperedCurrentObject,
+}
+
+impl FaultScenario {
+    fn expected_cause(self) -> FailureCause {
+        match self {
+            Self::MissingCurrentObject => FailureCause::MissingSnapshot,
+            Self::TamperedCurrentObject => FailureCause::SnapshotIntegrity,
+        }
+    }
+    fn action_name(self) -> &'static str {
+        match self {
+            Self::MissingCurrentObject => "missing_current_snapshot_fail_closed",
+            Self::TamperedCurrentObject => "tampered_current_snapshot_fail_closed",
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::MissingCurrentObject => "missing",
+            Self::TamperedCurrentObject => "tampered",
+        }
+    }
+    fn healthy_replay_label(self) -> &'static str {
+        match self {
+            Self::MissingCurrentObject => "worker-after-missing-fault",
+            Self::TamperedCurrentObject => "worker-after-tamper-fault",
+        }
+    }
+    fn healthy_replay_state(self) -> &'static str {
+        match self {
+            Self::MissingCurrentObject => "healthy-after-missing",
+            Self::TamperedCurrentObject => "healthy-after-tamper",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct StartupObservation {
+    readiness: ReadinessObservation,
+    process: ProcessObservation,
+    cause: FailureCause,
+}
+
+impl StartupObservation {
+    fn expected_fail_closed(self, expected: FailureCause) -> bool {
+        self.readiness == ReadinessObservation::Eof
+            && matches!(self.process, ProcessObservation::ExitCode(code) if code != 0)
+            && self.cause == expected
+    }
+}
+
+fn classify_startup_stderr(stderr: &[u8]) -> FailureCause {
+    let text = String::from_utf8_lossy(stderr);
+    if text.contains("No such file or directory") {
+        FailureCause::MissingSnapshot
+    } else if text.contains("invalid bucket or controller invariant")
+        || text.contains("bucket authentication or freshness check failed")
+        || text.contains("Error: Authentication")
+    {
+        FailureCause::SnapshotIntegrity
+    } else {
+        FailureCause::Other
+    }
+}
+
+fn readiness_name(readiness: ReadinessObservation) -> &'static str {
+    match readiness {
+        ReadinessObservation::Byte(1) => "ready_byte",
+        ReadinessObservation::Byte(_) => "unexpected_byte",
+        ReadinessObservation::Eof => "eof_before_ready",
+        ReadinessObservation::TimedOut => "timeout",
+        ReadinessObservation::ReadError => "read_error",
+    }
+}
+
+fn process_json(process: ProcessObservation) -> Value {
+    match process {
+        ProcessObservation::ExitCode(code) => json!({"kind":"exit_code","value":code}),
+        ProcessObservation::Signal => json!({"kind":"signal"}),
+        ProcessObservation::TimedOut => json!({"kind":"timeout"}),
+        ProcessObservation::Unknown => json!({"kind":"unknown"}),
+    }
+}
+
+fn cause_name(cause: FailureCause) -> &'static str {
+    match cause {
+        FailureCause::MissingSnapshot => "missing_snapshot",
+        FailureCause::SnapshotIntegrity => "snapshot_integrity_failure",
+        FailureCause::Other => "unrelated_failure",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_fault_scenario(
+    scenario: FaultScenario,
+    server_bin: &std::ffi::OsStr,
+    private_run: &Path,
+    shared_root: &Path,
+    address: SocketAddr,
+    ca: &Path,
+    cert: &Path,
+    key: &Path,
+    historical_id: &str,
+    current_id: &str,
+) -> Result<StartupObservation, Box<dyn std::error::Error>> {
+    let suffix = random_suffix();
+    let fixture_root = private_run.join(format!("probe-fault-{}-{suffix}", scenario.label()));
+    fs::create_dir(&fixture_root)?;
+    fs::set_permissions(&fixture_root, fs::Permissions::from_mode(0o700))?;
+    let fixture_slot = fixture_root.join(format!("slot-{SLOT}"));
+    fs::create_dir(&fixture_slot)?;
+    fs::set_permissions(&fixture_slot, fs::Permissions::from_mode(0o700))?;
+    let source_dir = shared_root.join(format!("slot-{SLOT}"));
+    match scenario {
+        FaultScenario::MissingCurrentObject => {
+            copy_snapshot(&source_dir, historical_id, &fixture_slot, false)?;
+        }
+        FaultScenario::TamperedCurrentObject => {
+            copy_snapshot(&source_dir, current_id, &fixture_slot, true)?;
+        }
+    }
+
+    let local_state = private_run.join(format!("fault-{}-{suffix}", scenario.label()));
+    fs::create_dir(&local_state)?;
+    fs::set_permissions(&local_state, fs::Permissions::from_mode(0o700))?;
+    let local_snapshots = local_state.join("snapshots");
+    fs::create_dir(&local_snapshots)?;
+    fs::set_permissions(&local_snapshots, fs::Permissions::from_mode(0o700))?;
+    copy_snapshot(&source_dir, current_id, &local_snapshots, false)?;
+
+    let worker_output = private_run.join(format!("worker-fault-{}-{suffix}", scenario.label()));
+    fs::create_dir(&worker_output)?;
+    let child = Command::new(server_bin)
+        .args([
+            "executor-worker",
+            worker_output.to_str().ok_or("invalid local path")?,
+        ])
+        .env_remove("OBLIVION_ANCHOR_SOCKET")
+        .env_remove("OBLIVION_REGISTRY_MANIFEST")
+        .env_remove("OBLIVION_ANCHOR_STATE_DIR")
+        .env_remove("OBLIVION_SHARED_SNAPSHOT_DIR")
+        .env_remove("OBLIVION_INVOCATION_ANCHOR_MTLS_ADDRESS")
+        .env_remove("OBLIVION_INVOCATION_ANCHOR_MTLS_SERVER_NAME")
+        .env_remove("OBLIVION_INVOCATION_ANCHOR_MTLS_SLOT")
+        .env_remove("OBLIVION_INVOCATION_ANCHOR_MTLS_CA_PEM")
+        .env_remove("OBLIVION_INVOCATION_ANCHOR_MTLS_CLIENT_CERT_PEM")
+        .env_remove("OBLIVION_INVOCATION_ANCHOR_MTLS_CLIENT_KEY_PEM")
+        .env("OBLIVION_ANCHOR_STATE_DIR", &local_state)
+        .env("OBLIVION_SHARED_SNAPSHOT_DIR", &fixture_root)
+        .env("OBLIVION_EXECUTION_DEADLINE_MS", "250")
+        .env(
+            "OBLIVION_INVOCATION_ANCHOR_MTLS_ADDRESS",
+            address.to_string(),
+        )
+        .env("OBLIVION_INVOCATION_ANCHOR_MTLS_SERVER_NAME", "localhost")
+        .env("OBLIVION_INVOCATION_ANCHOR_MTLS_SLOT", SLOT)
+        .env("OBLIVION_INVOCATION_ANCHOR_MTLS_CA_PEM", ca)
+        .env("OBLIVION_INVOCATION_ANCHOR_MTLS_CLIENT_CERT_PEM", cert)
+        .env("OBLIVION_INVOCATION_ANCHOR_MTLS_CLIENT_KEY_PEM", key)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut guard = ChildGuard(Some(child));
+    let child = guard.0.as_mut().ok_or("worker process unavailable")?;
+    let mut input = child.stdin.take().ok_or("worker stdin unavailable")?;
+    let mut output = child.stdout.take().ok_or("worker stdout unavailable")?;
+    let mut stderr = child.stderr.take().ok_or("worker stderr unavailable")?;
+    let (ready_tx, ready_rx) = mpsc::channel();
+    thread::spawn(move || {
+        let observation = match Endpoint::provision_over_pipe(0, &mut input) {
+            Ok(_client) => {
+                let mut byte = [0; 1];
+                match output.read(&mut byte) {
+                    Ok(0) => ReadinessObservation::Eof,
+                    Ok(_) => ReadinessObservation::Byte(byte[0]),
+                    Err(_) => ReadinessObservation::ReadError,
+                }
+            }
+            Err(_) => ReadinessObservation::ReadError,
+        };
+        let _ = ready_tx.send(observation);
+    });
+    let (stderr_tx, stderr_rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut limited = (&mut stderr).take(16 * 1024 + 1);
+        let mut bytes = Vec::new();
+        let result = limited.read_to_end(&mut bytes).is_ok() && bytes.len() <= 16 * 1024;
+        let _ = stderr_tx.send(if result { bytes } else { Vec::new() });
+    });
+
+    let readiness = match ready_rx.recv_timeout(Duration::from_secs(15)) {
+        Ok(observation) => observation,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            return Ok(StartupObservation {
+                readiness: ReadinessObservation::TimedOut,
+                process: ProcessObservation::TimedOut,
+                cause: FailureCause::Other,
+            });
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => ReadinessObservation::ReadError,
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let process = loop {
+        let child = guard.0.as_mut().ok_or("worker process unavailable")?;
+        if let Some(status) = child.try_wait()? {
+            guard.0 = None;
+            break if let Some(code) = status.code() {
+                ProcessObservation::ExitCode(code)
+            } else if status.signal().is_some() {
+                ProcessObservation::Signal
+            } else {
+                ProcessObservation::Unknown
+            };
+        }
+        if Instant::now() >= deadline {
+            return Ok(StartupObservation {
+                readiness,
+                process: ProcessObservation::TimedOut,
+                cause: FailureCause::Other,
+            });
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    let stderr = stderr_rx
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap_or_default();
+    Ok(StartupObservation {
+        readiness,
+        process,
+        cause: classify_startup_stderr(&stderr),
+    })
+}
+
+fn copy_snapshot(
+    source_dir: &Path,
+    snapshot_id: &str,
+    destination_dir: &Path,
+    corrupt: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if snapshot_id.is_empty()
+        || snapshot_id.len() > 128
+        || !snapshot_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err("invalid known snapshot identifier".into());
+    }
+    let source = source_dir.join(format!("{snapshot_id}.snapshot"));
+    let source_meta = fs::symlink_metadata(&source)?;
+    if !source_meta.file_type().is_file() || source_meta.len() > MAX_SNAPSHOT_BYTES as u64 {
+        return Err("snapshot source is not a bounded regular file".into());
+    }
+    let mut input = open_snapshot_nofollow(&source)?;
+    let opened = input.metadata()?;
+    if opened.dev() != source_meta.dev() || opened.ino() != source_meta.ino() {
+        return Err("snapshot source changed while opening".into());
+    }
+    let destination = destination_dir.join(format!("{snapshot_id}.snapshot"));
+    let mut output = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(destination)?;
+    let copied = std::io::copy(&mut input, &mut output)?;
+    if copied != source_meta.len() {
+        return Err("snapshot copy length mismatch".into());
+    }
+    if corrupt {
+        output.seek(SeekFrom::Start(0))?;
+        let mut first = [0; 1];
+        output.read_exact(&mut first)?;
+        first[0] ^= 0x01;
+        output.seek(SeekFrom::Start(0))?;
+        output.write_all(&first)?;
+    }
+    output.sync_all()?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_witness_state(
+    address: SocketAddr,
+    ca: &Path,
+    cert: &Path,
+    key: &Path,
+    snapshot_dir: &Path,
+    first_id: &str,
+    current_id: &str,
+    expected_secret: &[u8],
+    first_response: &[u8; PAYLOAD_BYTES],
+    current_response: &[u8; PAYLOAD_BYTES],
+    first_token: &oblivion_anchor::SignedInvocationId,
+    current_token: &oblivion_anchor::SignedInvocationId,
+    fresh_token: &oblivion_anchor::SignedInvocationId,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut anchor = invocation_client(address, ca, cert, key)?;
+    let checkpoint = CheckpointAnchor::load(&mut anchor)?.ok_or("checkpoint missing")?;
+    if checkpoint.generation() != 2
+        || checkpoint.snapshot_id() != current_id
+        || checkpoint.secret_handle() != expected_secret
+    {
+        return Err("witness checkpoint changed after injected fault".into());
+    }
+    let first = anchor.load(first_token)?.ok_or("first receipt missing")?;
+    let current = anchor
+        .load(current_token)?
+        .ok_or("current receipt missing")?;
+    let unchanged = first.response() == first_response
+        && first.generation() == 1
+        && first.snapshot_id() == first_id
+        && current.response() == current_response
+        && current.generation() == 2
+        && current.snapshot_id() == current_id;
+    if !unchanged {
+        return Err("witness receipts changed after injected fault".into());
+    }
+    if anchor.load(fresh_token)?.is_some() {
+        return Err("failed startup unexpectedly committed a fresh receipt".into());
+    }
+    drop(anchor);
+    if snapshot_counter(address, ca, cert, key, snapshot_dir)? != 2 {
+        return Err("fault changed the original ORAM counter".into());
+    }
+    let objects = object_evidence(snapshot_dir, &[first_id.to_owned(), current_id.to_owned()])?;
+    if objects.len() != 2 {
+        return Err("fault changed the original exact snapshot object set".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod startup_observation_tests {
+    use super::*;
+
+    #[test]
+    fn only_expected_pre_ready_nonzero_exits_are_accepted() {
+        let accepted_missing = StartupObservation {
+            readiness: ReadinessObservation::Eof,
+            process: ProcessObservation::ExitCode(1),
+            cause: FailureCause::MissingSnapshot,
+        };
+        assert!(accepted_missing.expected_fail_closed(FailureCause::MissingSnapshot));
+        let accepted_integrity = StartupObservation {
+            cause: FailureCause::SnapshotIntegrity,
+            ..accepted_missing
+        };
+        assert!(accepted_integrity.expected_fail_closed(FailureCause::SnapshotIntegrity));
+
+        let rejected = [
+            StartupObservation {
+                readiness: ReadinessObservation::TimedOut,
+                ..accepted_missing
+            },
+            StartupObservation {
+                readiness: ReadinessObservation::Byte(1),
+                ..accepted_missing
+            },
+            StartupObservation {
+                readiness: ReadinessObservation::ReadError,
+                ..accepted_missing
+            },
+            StartupObservation {
+                process: ProcessObservation::ExitCode(0),
+                ..accepted_missing
+            },
+            StartupObservation {
+                process: ProcessObservation::Signal,
+                ..accepted_missing
+            },
+            StartupObservation {
+                process: ProcessObservation::TimedOut,
+                ..accepted_missing
+            },
+            StartupObservation {
+                process: ProcessObservation::Unknown,
+                ..accepted_missing
+            },
+            StartupObservation {
+                cause: FailureCause::Other,
+                ..accepted_missing
+            },
+        ];
+        assert!(rejected.iter().all(|observation| {
+            !observation.expected_fail_closed(FailureCause::MissingSnapshot)
+                && !observation.expected_fail_closed(FailureCause::SnapshotIntegrity)
+        }));
+    }
+
+    #[test]
+    fn stderr_classifier_returns_only_allowlisted_causes() {
+        assert_eq!(
+            classify_startup_stderr(b"Error: No such file or directory (os error 2)"),
+            FailureCause::MissingSnapshot
+        );
+        assert_eq!(
+            classify_startup_stderr(b"Error: invalid bucket or controller invariant"),
+            FailureCause::SnapshotIntegrity
+        );
+        assert_eq!(
+            classify_startup_stderr(b"unrelated failure with private path"),
+            FailureCause::Other
+        );
     }
 }
 
@@ -544,19 +1141,66 @@ impl Drop for ChildGuard {
     }
 }
 
-fn object_evidence(dir: &Path) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
-    let mut objects = Vec::new();
+fn object_evidence(
+    dir: &Path,
+    known_ids: &[String],
+) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+    let expected_names: std::collections::BTreeSet<_> = known_ids
+        .iter()
+        .map(|snapshot_id| format!("{snapshot_id}.snapshot"))
+        .collect();
     for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.extension().is_none_or(|ext| ext != "snapshot") {
-            continue;
+        let name = entry?.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(".snapshot") && !expected_names.contains(name.as_ref()) {
+            return Err("unexpected snapshot object exists".into());
         }
+    }
+    let mut objects = Vec::new();
+    for snapshot_id in known_ids {
+        if snapshot_id.is_empty()
+            || snapshot_id.len() > 128
+            || !snapshot_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            return Err("invalid known snapshot identifier".into());
+        }
+        let path = dir.join(format!("{snapshot_id}.snapshot"));
         let meta = fs::symlink_metadata(&path)?;
         if !meta.file_type().is_file() || meta.file_type().is_symlink() {
             return Err("unexpected snapshot entry type".into());
         }
-        let bytes = fs::read(&path)?;
-        let digest = Sha256::digest(&bytes)
+        if meta.len() > MAX_SNAPSHOT_BYTES as u64 {
+            return Err("snapshot exceeds the bounded object size".into());
+        }
+        let mut file = open_snapshot_nofollow(&path)?;
+        let opened = file.metadata()?;
+        if !opened.file_type().is_file() || opened.dev() != meta.dev() || opened.ino() != meta.ino()
+        {
+            return Err("snapshot changed while opening".into());
+        }
+        let mut hasher = Sha256::new();
+        let mut total = 0u64;
+        let mut buffer = [0; 8192];
+        loop {
+            let count = file.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            total = total
+                .checked_add(count as u64)
+                .ok_or("snapshot length overflow")?;
+            if total > MAX_SNAPSHOT_BYTES as u64 {
+                return Err("snapshot exceeds the bounded object size".into());
+            }
+            hasher.update(&buffer[..count]);
+        }
+        if total != meta.len() {
+            return Err("snapshot length changed while hashing".into());
+        }
+        let digest = hasher
+            .finalize()
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
@@ -564,6 +1208,15 @@ fn object_evidence(dir: &Path) -> Result<Vec<Value>, Box<dyn std::error::Error>>
     }
     objects.sort_by(|a, b| a["basename"].as_str().cmp(&b["basename"].as_str()));
     Ok(objects)
+}
+
+fn open_snapshot_nofollow(path: &Path) -> Result<fs::File, Box<dyn std::error::Error>> {
+    // Linux O_NOFOLLOW: this probe already reads /proc/self/mountinfo and is
+    // an operator tool for the Linux deployment target.
+    Ok(fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(0x20000)
+        .open(path)?)
 }
 
 fn append_action(evidence: &mut Value, action: Value) {
@@ -587,6 +1240,16 @@ fn unix_seconds() -> u64 {
 fn safe_failure_code(message: &str) -> &'static str {
     if message.contains("timed out") {
         "timeout"
+    } else if message.contains("fault was not rejected") {
+        "fault_rejection_mismatch"
+    } else if message.contains("checkpoint changed") {
+        "checkpoint_changed"
+    } else if message.contains("receipts changed") || message.contains("fresh startup") {
+        "receipt_state_changed"
+    } else if message.contains("healthy replay failed") {
+        "healthy_replay_failed"
+    } else if message.contains("snapshot object set") || message.contains("snapshot objects") {
+        "snapshot_set_changed"
     } else if message.contains("assertions") || message.contains("differed") {
         "assertion_failed"
     } else {

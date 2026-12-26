@@ -32,14 +32,19 @@ SMB, FUSE, separate-host, network-partition, crash-durability, and storage-
 failure validation remains deployment-dependent and must be reported
 separately. The probe does not inject missing or corrupted shared objects.
 
-**Next engineering action:** add bounded, disposable fault cases for a missing
-and a tampered witness-referenced snapshot, verify the replacement worker
-fails closed even when it has other local files, and preserve a redacted
-failure receipt. Keep each case isolated in a new slot and never mutate a
-configured operator slot. After that, run the harness on the intended shared
-filesystem and on two separate hosts when those deployment resources are
-available. A local filesystem is not a substitute for those deployment
-checks.
+The six-action probe now exercises bounded missing-object and tampered-object
+fixtures. In both cases a valid generation-2 object is also present in the
+worker-local directory, but the worker fails before readiness because the
+witness-named shared object is absent or fails authentication. Each fault is
+followed by a healthy replay, with checkpoint, receipt, object-set, and ORAM
+counter invariants rechecked. These are disposable local tests; they do not
+simulate a storage server or network failure.
+
+**Next engineering action:** run the probe on the intended shared filesystem
+and on two separate hosts when those deployment resources are available.
+Record UID mapping, mount behavior, failure handling, and crash durability
+separately. Local filesystem and service-thread restart evidence cannot
+substitute for those deployment checks.
 
 Witness replication, hardware anti-rollback, real TEE protection, SSE
 transaction composition, and arbitrary external effects remain separate

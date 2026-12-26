@@ -4,34 +4,32 @@
 
 Added `scripts/probe-shared-snapshots.sh` and the standalone
 `shared-snapshot-probe` example. It uses actual executor worker processes,
-distinct worker-local state directories, a loopback mTLS witness that is
-restarted with the same database and key, and the configured shared snapshot
-directory. The four stages verify generation/counter 1, exact replay after
-witness restart, generation/counter 2 with both snapshots retained, and
-replay of the original request without rollback. Both restored ORAM states are
-read and checked. The evidence schema is versioned JSON and omits raw paths,
-credentials, payloads, handles, and process logs. See
+distinct worker-local state directories, a loopback mTLS witness service
+thread restarted against the same database file and key, and the configured
+shared snapshot directory. Six actions verify counter/generation 1, exact
+replay after the thread restart, counter/generation 2, replay of the old
+request without rollback, and missing/tampered witness-named object failures
+despite a valid generation-2 copy in each local directory. Each fault is
+followed by a healthy replay. The evidence schema is versioned JSON and omits
+raw paths, credentials, payloads, handles, and process logs. See
 [the operator probe guide](SHARED_SNAPSHOT_VALIDATION.md).
 
 The complete probe passed against fresh local `tmpfs` roots. A clean-source
-run from `cdc7cce38a08eabcb8e78541c6bf387b40ca3ac8` is preserved in the
+run from the current probe revision is preserved in the
 [raw evidence bundle](../experiments/results/shared-snapshot-recovery-probe-20261226/).
-Its four reported actions had exit code 0; snapshot objects were 5,060 bytes
-with mode 0600 and the observed effective UID/GID. This is same-host tmpfs
-evidence only.
-It does not demonstrate disk crash durability, NFS/SMB/FUSE behavior, separate
-hosts, UID mapping between hosts, network partitions, storage failure
-injection, or high availability. The first run failed after the replay stage
-because a fresh worker was sent batch epoch 2; the corrected probe uses the
-first request epoch for each fresh worker and then passed. The failure bundle
-was kept in disposable `/dev/shm` only and is not included as a result.
+The evidence says `same_host`; it does not demonstrate disk crash durability,
+NFS/SMB/FUSE behavior, separate hosts, cross-host UID mapping, network
+partitions, arbitrary storage failure, or high availability. The fault
+campaign detected and fixed a harness lease-contention false positive before
+the passing run.
 
 Probe source checks passed `cargo fmt --all --check`, warning-denied server
-Clippy across all targets, shell syntax validation, and `git diff --check`.
-The wrapper-built probe also completed the four-stage run. The complete server
-suite passed after this increment: 2 library, 18 binary, 4 epoch-sweep, and
-25 pipeline tests. The full workspace suite was not rerun. No fault injection
-against missing or corrupted shared objects was implemented.
+Clippy across all targets, shell syntax validation, two example classifier
+tests, and `git diff --check`. The complete server suite passed: 2 library, 18
+binary, 4 epoch-sweep, and 25 pipeline tests. The full workspace suite was not
+rerun. Fault injection covers one missing current object and one single-byte
+tampered current object; other storage and network fault classes remain
+untested.
 
 ## 2026-12-26: shared snapshot recovery for remote invocation workers
 
