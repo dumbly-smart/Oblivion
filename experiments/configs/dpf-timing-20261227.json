@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "seed": 20261227,
+  "trials": 30,
+  "queries_per_trial": 16,
+  "geometries": [
+    {"name": "g1", "count": 1024, "record_bytes": 16},
+    {"name": "g2", "count": 10000, "record_bytes": 16},
+    {"name": "g3", "count": 100000, "record_bytes": 16},
+    {"name": "g4", "count": 1000000, "record_bytes": 16},
+    {"name": "g5", "count": 10000, "record_bytes": 1024}
+  ]
+}
