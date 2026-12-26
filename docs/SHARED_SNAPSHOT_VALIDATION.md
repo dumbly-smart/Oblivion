@@ -43,15 +43,22 @@ The probe runs four actual worker stages:
 3. A new signed request advances state through B. The probe checks response
    counter 2, generation 2, two retained snapshots, and restored ORAM state
    containing counter 2.
-4. A newly started worker replays the original request. The probe checks the
-   byte-identical original response, generation 2, and no rollback or object
-   deletion.
-5. A missing-object fixture contains only the historical generation-1 shared
+4. While idle after the generation-2 commit, witness B is confirmed alive,
+   then killed with SIGKILL and reaped within a bounded wait. Witness C starts
+   with a distinct PID, opens the same existing SQLite database using the same
+   TLS identity and key, and verifies the exact generation-2 checkpoint,
+   secret handle, both receipt responses, absent fresh receipt, ORAM counter,
+   and two-object manifest including hashes before replay.
+5. A newly started worker replays the original request through witness C. The
+   probe checks the byte-identical original response, generation 2, and no
+   rollback or object deletion. It repeats the exact continuity checks after
+   replay.
+6. A missing-object fixture contains only the historical generation-1 shared
    snapshot while the worker-local state directory contains a valid
    generation-2 copy. The worker must exit before readiness with the
    allowlisted missing-object cause. A healthy replay through the original
    shared root must still succeed afterward.
-6. A tampered-object fixture contains a byte-flipped generation-2 shared
+7. A tampered-object fixture contains a byte-flipped generation-2 shared
    object and a valid generation-2 worker-local copy. The worker must exit
    before readiness with the allowlisted integrity cause. Another healthy
    replay through the original shared root must still succeed afterward.
@@ -75,15 +82,19 @@ cannot silently replace prior evidence.
 
 ## Evidence format
 
-The JSON report uses `schema_version: 1`. It records:
+The current JSON report uses `schema_version: 2`. Older thread and graceful
+process evidence bundles retain their original schema-1 reports. The current
+report records:
 
 - Git revision and dirty-tree state, plus SHA-256 hashes for the probe and
   worker binaries.
 - Host OS, kernel release, architecture, effective UID and effective GID.
 - Filesystem type, mount ID, and only allowlisted mount flags.
-- `topology: "same_host"`, parent PID, both witness child PIDs, clean process
-  exit codes, and the witness process restart kind.
-- Six named actions: four successful recovery stages and two fail-closed
+- `topology: "same_host"`, parent PID, witness child PIDs, clean process exit
+  codes, the witness process restart kind, and the SIGKILL observation
+  (including whether witness B was alive, the requested/observed signal, reap
+  status, and elapsed time).
+- Eight named actions: six successful recovery stages and two fail-closed
   fault cases. They include elapsed microseconds, worker label, readiness or
   pre-ready EOF, process status, observed generation where applicable,
   Boolean assertions, and the successful stages' sorted object lists.
@@ -97,8 +108,10 @@ still operational metadata: handle the report as internal deployment evidence
 and avoid publishing it if those names are sensitive. The report is evidence
 from one run, not a statistical estimate.
 
-The current clean-source process-restart run is preserved in a separate
-[process evidence bundle](../experiments/results/shared-snapshot-recovery-process-20261226/).
+The clean-source graceful A-to-B process-restart run is preserved separately
+in the [graceful process evidence bundle](../experiments/results/shared-snapshot-recovery-graceful-process-20261226/).
+The schema-2 idle B-SIGKILL to C-reopen run is preserved in the
+[fail-stop process evidence bundle](../experiments/results/shared-snapshot-recovery-failstop-20261226/).
 The earlier service-thread run remains in the separate
 [thread evidence bundle](../experiments/results/shared-snapshot-recovery-thread-20261226/).
 
@@ -106,8 +119,11 @@ The earlier service-thread run remains in the separate
 
 A successful run proves only that this sequence worked for the observed
 single-host filesystem, local process boundary, and recorded binaries. The
-child process restart demonstrates graceful process exit and SQLite reopen;
-it does not simulate an abrupt crash or power loss. A `tmpfs` result is not
+SIGKILL occurs only after the generation-2 commit is acknowledged and the
+witness is idle; the kernel, filesystem, and storage cache remain alive. This
+tests process death followed by SQLite reopen, not an in-flight transaction,
+power loss, storage failure, active-lease takeover, or crash durability. A
+`tmpfs` result is not
 evidence about disk persistence. A local directory is not evidence about NFS,
 SMB, FUSE, cross-host visibility, UID mapping, crash durability, network
 partitions, storage restart, or concurrent-host behavior.

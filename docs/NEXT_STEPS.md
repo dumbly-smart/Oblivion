@@ -22,21 +22,23 @@ The shared path is append-only while workers run. Snapshot files are mode
 0600, so cross-host workers need compatible effective UID mappings. Local
 filesystem tests do not verify NFS, SMB, FUSE, cross-host failures, or
 availability. A reusable local operator probe now creates distinct worker
-state directories, restarts the witness as a separate child process, checks a
-stateful commit, replay, second commit, old replay, and two fail-closed
-snapshot fault cases, and writes versioned redacted JSON evidence. The full
-sequence passed on this host's `tmpfs`; the evidence explicitly says
-`same_host`. The earlier service-thread run is retained in the
+state directories, gracefully restarts the witness as a separate child
+process, then kills an idle witness with SIGKILL after an acknowledged
+generation-2 commit and opens the same database in a third process. It checks
+exact checkpoint, receipts, absence of a fresh receipt, ORAM counter, and
+snapshot names/lengths/hashes before and after old-request replay, plus two
+fail-closed snapshot fault cases. The schema-2 fail-stop run must be rerun from
+clean source and archived; the schema-1 graceful process run is retained in
+the [graceful process evidence bundle](../experiments/results/shared-snapshot-recovery-graceful-process-20261226/).
+The earlier service-thread run remains in the
 [thread evidence bundle](../experiments/results/shared-snapshot-recovery-thread-20261226/).
-The clean-source process-restart receipt is in a separate
-[process evidence bundle](../experiments/results/shared-snapshot-recovery-process-20261226/).
 See [the probe guide](SHARED_SNAPSHOT_VALIDATION.md). Real NFS,
 SMB, FUSE, separate-host, network-partition, crash-durability, and storage-
 failure validation remains deployment-dependent and must be reported
 separately.
 
-The six-action probe now exercises bounded missing-object and tampered-object
-fixtures. In both cases a valid generation-2 object is also present in the
+The eight-action probe exercises bounded missing-object and tampered-object
+fixtures through reopened witness C. In both cases a valid generation-2 object is also present in the
 worker-local directory, but the worker fails before readiness because the
 witness-named shared object is absent or fails authentication. Each fault is
 followed by a healthy replay, with checkpoint, receipt, object-set, and ORAM
@@ -48,6 +50,13 @@ and on two separate hosts when those deployment resources are available.
 Record UID mapping, mount behavior, failure handling, and crash durability
 separately. Local filesystem evidence cannot substitute for those deployment
 checks.
+
+The serial server suite for the fail-stop increment has one unresolved timing
+failure: `sse_metadata_discovery_precedes_real_mixed_invocation` misses its
+100 ms preparation deadline by 4–12 ms, including when run alone. Focused
+probe tests, formatting, and server Clippy pass. Before treating the suite as
+green, determine whether the deadline is an overly tight test bound or a real
+regression; keep the failure explicit until then.
 
 Witness replication, hardware anti-rollback, real TEE protection, SSE
 transaction composition, and arbitrary external effects remain separate

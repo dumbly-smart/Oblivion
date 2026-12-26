@@ -34,7 +34,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 const SLOT: &str = "probe-state-v1";
 const WITNESS_BOOTSTRAP_MAGIC: &[u8; 4] = b"OBWB";
 const WITNESS_READINESS_MAGIC: &[u8; 4] = b"OBWR";
@@ -284,6 +284,79 @@ impl WitnessProcessGuard {
             thread::sleep(Duration::from_millis(20));
         }
     }
+
+    fn kill_for_probe(&mut self) -> WitnessKillObservation {
+        let started = Instant::now();
+        let Some(child) = self.child.as_mut() else {
+            return WitnessKillObservation::unknown(started.elapsed().as_micros());
+        };
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let exit_code = status.code();
+                let signal = status.signal();
+                self.child = None;
+                return WitnessKillObservation {
+                    was_alive: false,
+                    kill_requested: false,
+                    exit_code,
+                    signal,
+                    reaped: true,
+                    timed_out: false,
+                    elapsed_us: started.elapsed().as_micros(),
+                };
+            }
+            Ok(None) => {}
+            Err(_) => return WitnessKillObservation::unknown(started.elapsed().as_micros()),
+        }
+        if child.kill().is_err() {
+            return WitnessKillObservation {
+                was_alive: true,
+                kill_requested: false,
+                exit_code: None,
+                signal: None,
+                reaped: false,
+                timed_out: false,
+                elapsed_us: started.elapsed().as_micros(),
+            };
+        }
+        let deadline = Instant::now() + CHILD_WAIT;
+        loop {
+            let Some(child) = self.child.as_mut() else {
+                return WitnessKillObservation::unknown(started.elapsed().as_micros());
+            };
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let exit_code = status.code();
+                    let signal = status.signal();
+                    self.child = None;
+                    return WitnessKillObservation {
+                        was_alive: true,
+                        kill_requested: true,
+                        exit_code,
+                        signal,
+                        reaped: true,
+                        timed_out: false,
+                        elapsed_us: started.elapsed().as_micros(),
+                    };
+                }
+                Ok(None) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Ok(None) => {
+                    return WitnessKillObservation {
+                        was_alive: true,
+                        kill_requested: true,
+                        exit_code: None,
+                        signal: None,
+                        reaped: false,
+                        timed_out: true,
+                        elapsed_us: started.elapsed().as_micros(),
+                    };
+                }
+                Err(_) => return WitnessKillObservation::unknown(started.elapsed().as_micros()),
+            }
+        }
+    }
 }
 
 impl Drop for WitnessProcessGuard {
@@ -293,6 +366,40 @@ impl Drop for WitnessProcessGuard {
             let _ = child.kill();
             let _ = child.wait();
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct WitnessKillObservation {
+    was_alive: bool,
+    kill_requested: bool,
+    exit_code: Option<i32>,
+    signal: Option<i32>,
+    reaped: bool,
+    timed_out: bool,
+    elapsed_us: u128,
+}
+
+impl WitnessKillObservation {
+    fn unknown(elapsed_us: u128) -> Self {
+        Self {
+            was_alive: false,
+            kill_requested: false,
+            exit_code: None,
+            signal: None,
+            reaped: false,
+            timed_out: false,
+            elapsed_us,
+        }
+    }
+
+    fn is_expected_sigkill(self) -> bool {
+        self.was_alive
+            && self.kill_requested
+            && self.signal == Some(9)
+            && self.exit_code.is_none()
+            && self.reaped
+            && !self.timed_out
     }
 }
 
@@ -670,7 +777,8 @@ fn execute_probe(
     if checkpoint2.generation() != 2 || checkpoint2.snapshot_id() != current_snapshot {
         return Err("checkpoint after second invocation is not generation two".into());
     }
-    let checkpoint2_secret = checkpoint2.secret_handle().to_vec();
+    let checkpoint2_secret = Zeroizing::new(checkpoint2.secret_handle().to_vec());
+    drop(checkpoint2);
     if snapshot_counter(
         b_addr,
         &ca_path,
@@ -686,6 +794,70 @@ fn execute_probe(
         json!({"name":"worker_b_commit","elapsed_us":started.elapsed().as_micros(),"worker":"b2","ready":true,"exit_code":0,"generation":2,"assertions":{"counter_is_2":true,"generation_is_2":true,"two_snapshots_retained":true},"objects":objects3}),
     );
 
+    let kill_observation = witness_b.kill_for_probe();
+    append_action(
+        evidence,
+        json!({"name":"witness_b_sigkill","elapsed_us":kill_observation.elapsed_us,"witness_pid":b_pid,"assertions":{"was_alive_before_kill":kill_observation.was_alive,"kill_requested":kill_observation.kill_requested,"signal_is_sigkill":kill_observation.signal==Some(9),"child_reaped":kill_observation.reaped,"did_not_timeout":!kill_observation.timed_out,"expected_sigkill":kill_observation.is_expected_sigkill()},"process":{"exit_code":kill_observation.exit_code,"signal":kill_observation.signal}}),
+    );
+    evidence["witness_processes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "stage": "b_sigkill",
+            "pid": b_pid,
+            "was_alive_before_kill": kill_observation.was_alive,
+            "kill_requested": kill_observation.kill_requested,
+            "exit_code": kill_observation.exit_code,
+            "signal": kill_observation.signal,
+            "reaped": kill_observation.reaped,
+            "timed_out": kill_observation.timed_out,
+            "elapsed_us": kill_observation.elapsed_us,
+        }));
+    if !kill_observation.is_expected_sigkill() {
+        return Err("idle witness B was not reaped by the requested SIGKILL".into());
+    }
+
+    let mut witness_c = start_witness(true)?;
+    let c_addr = witness_c.address()?;
+    let c_pid = witness_c.pid();
+    if c_pid == b_pid {
+        return Err("witness C reused witness B's process identifier".into());
+    }
+    let started = Instant::now();
+    let pre_replay_continuity = verify_witness_state(
+        c_addr,
+        &ca_path,
+        &client_cert_path,
+        &client_key_path,
+        &shared_root.join(format!("slot-{SLOT}")),
+        &first_snapshot,
+        &current_snapshot,
+        &checkpoint2_secret,
+        &first,
+        &second,
+        &first_token,
+        &next_token,
+        &fresh_token,
+        &objects3,
+    )
+    .is_ok();
+    append_action(
+        evidence,
+        json!({"name":"witness_c_reopen_continuity","elapsed_us":started.elapsed().as_micros(),"witness_pid":c_pid,"assertions":{"distinct_pid":c_pid!=b_pid,"checkpoint_generation_id_secret":pre_replay_continuity,"both_receipts_exact":pre_replay_continuity,"fresh_token_absent":pre_replay_continuity,"oram_counter_is_2":pre_replay_continuity,"exact_two_object_manifest_and_hashes":pre_replay_continuity,"pre_replay_continuity":pre_replay_continuity}}),
+    );
+    if !pre_replay_continuity {
+        return Err("witness C did not preserve exact pre-replay state after SIGKILL".into());
+    }
+    evidence["witness_processes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "stage": "c_reopened_after_sigkill",
+            "pid": c_pid,
+            "database_reopened": true,
+            "checkpoint_receipts_counter_and_object_manifest_unchanged": true,
+        }));
+
     let started = Instant::now();
     let old_replay = run_worker(
         &server_bin,
@@ -693,7 +865,7 @@ fn execute_probe(
         shared_root,
         "worker-a2",
         "a2",
-        b_addr,
+        c_addr,
         &ca_path,
         &client_cert_path,
         &client_key_path,
@@ -706,11 +878,11 @@ fn execute_probe(
         &shared_root.join(format!("slot-{SLOT}")),
         &[first_snapshot.clone(), current_snapshot.clone()],
     )?;
-    if json!(objects4) != json!(objects3) {
+    if !exact_manifest_matches(&objects4, &objects3) {
         return Err("old replay changed the exact snapshot object set".into());
     }
     if snapshot_counter(
-        b_addr,
+        c_addr,
         &ca_path,
         &client_cert_path,
         &client_key_path,
@@ -720,12 +892,12 @@ fn execute_probe(
         return Err("old replay changed the current ORAM counter".into());
     }
     let mut final_anchor =
-        invocation_client(b_addr, &ca_path, &client_cert_path, &client_key_path)?;
+        invocation_client(c_addr, &ca_path, &client_cert_path, &client_key_path)?;
     let final_checkpoint =
         CheckpointAnchor::load(&mut final_anchor)?.ok_or("checkpoint missing after old replay")?;
     if final_checkpoint.generation() != 2
         || final_checkpoint.snapshot_id() != current_snapshot
-        || final_checkpoint.secret_handle() != checkpoint2_secret
+        || final_checkpoint.secret_handle() != checkpoint2_secret.as_slice()
     {
         return Err("old replay changed the exact witness checkpoint".into());
     }
@@ -748,9 +920,29 @@ fn execute_probe(
     drop(final_next_receipt);
     drop(final_checkpoint);
     drop(final_anchor);
+    let post_replay_continuity = verify_witness_state(
+        c_addr,
+        &ca_path,
+        &client_cert_path,
+        &client_key_path,
+        &shared_root.join(format!("slot-{SLOT}")),
+        &first_snapshot,
+        &current_snapshot,
+        &checkpoint2_secret,
+        &first,
+        &second,
+        &first_token,
+        &next_token,
+        &fresh_token,
+        &objects3,
+    )
+    .is_ok();
+    if !post_replay_continuity {
+        return Err("witness C changed state during old-request replay".into());
+    }
     append_action(
         evidence,
-        json!({"name":"a_replay_after_b_advance","elapsed_us":started.elapsed().as_micros(),"worker":"a2","ready":true,"exit_code":0,"generation":2,"assertions":{"response_identical":true,"generation_not_rolled_back":true,"two_snapshots_retained":objects4.len()==2},"objects":objects4}),
+        json!({"name":"a_replay_after_sigkill_and_c_restart","elapsed_us":started.elapsed().as_micros(),"worker":"a2","witness_pid":c_pid,"ready":true,"exit_code":0,"generation":2,"assertions":{"response_identical":true,"generation_not_rolled_back":true,"two_snapshots_retained":objects4.len()==2,"pre_replay_continuity":pre_replay_continuity,"post_replay_continuity":post_replay_continuity},"objects":objects4}),
     );
 
     for scenario in [
@@ -763,7 +955,7 @@ fn execute_probe(
             &server_bin,
             private_run,
             shared_root,
-            b_addr,
+            c_addr,
             &ca_path,
             &client_cert_path,
             &client_key_path,
@@ -779,7 +971,7 @@ fn execute_probe(
             );
         }
         verify_witness_state(
-            b_addr,
+            c_addr,
             &ca_path,
             &client_cert_path,
             &client_key_path,
@@ -792,6 +984,7 @@ fn execute_probe(
             &first_token,
             &next_token,
             &fresh_token,
+            &objects3,
         )?;
         let healthy = run_worker(
             &server_bin,
@@ -799,7 +992,7 @@ fn execute_probe(
             shared_root,
             scenario.healthy_replay_label(),
             scenario.healthy_replay_state(),
-            b_addr,
+            c_addr,
             &ca_path,
             &client_cert_path,
             &client_key_path,
@@ -809,7 +1002,7 @@ fn execute_probe(
             return Err("healthy replay failed after a shared snapshot fault".into());
         }
         verify_witness_state(
-            b_addr,
+            c_addr,
             &ca_path,
             &client_cert_path,
             &client_key_path,
@@ -822,6 +1015,7 @@ fn execute_probe(
             &first_token,
             &next_token,
             &fresh_token,
+            &objects3,
         )?;
         append_action(
             evidence,
@@ -842,14 +1036,14 @@ fn execute_probe(
             }),
         );
     }
-    let b_exit_code = witness_b.stop()?;
+    let c_exit_code = witness_c.stop()?;
     evidence["witness_processes"]
         .as_array_mut()
         .unwrap()
         .push(json!({
-            "stage": "after_probe",
-            "pid": b_pid,
-            "exit_code": b_exit_code,
+            "stage": "c_after_probe",
+            "pid": c_pid,
+            "exit_code": c_exit_code,
         }));
     Ok(())
 }
@@ -1176,6 +1370,7 @@ fn verify_witness_state(
     first_token: &oblivion_anchor::SignedInvocationId,
     current_token: &oblivion_anchor::SignedInvocationId,
     fresh_token: &oblivion_anchor::SignedInvocationId,
+    expected_objects: &[Value],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut anchor = invocation_client(address, ca, cert, key)?;
     let checkpoint = CheckpointAnchor::load(&mut anchor)?.ok_or("checkpoint missing")?;
@@ -1206,10 +1401,14 @@ fn verify_witness_state(
         return Err("fault changed the original ORAM counter".into());
     }
     let objects = object_evidence(snapshot_dir, &[first_id.to_owned(), current_id.to_owned()])?;
-    if objects.len() != 2 {
+    if !exact_manifest_matches(&objects, expected_objects) {
         return Err("fault changed the original exact snapshot object set".into());
     }
     Ok(())
+}
+
+fn exact_manifest_matches(actual: &[Value], expected: &[Value]) -> bool {
+    actual.len() == 2 && expected.len() == 2 && actual == expected
 }
 
 #[cfg(test)]
@@ -1326,6 +1525,80 @@ mod startup_observation_tests {
         let mut zero_pid = frame;
         zero_pid[7..11].fill(0);
         assert!(parse_witness_readiness(&zero_pid).is_err());
+    }
+
+    #[test]
+    fn only_a_reaped_sigkill_of_a_live_witness_is_accepted() {
+        let expected = WitnessKillObservation {
+            was_alive: true,
+            kill_requested: true,
+            exit_code: None,
+            signal: Some(9),
+            reaped: true,
+            timed_out: false,
+            elapsed_us: 125,
+        };
+        assert!(expected.is_expected_sigkill());
+        let rejected = [
+            WitnessKillObservation {
+                was_alive: false,
+                kill_requested: false,
+                exit_code: Some(0),
+                signal: None,
+                reaped: true,
+                timed_out: false,
+                ..expected
+            },
+            WitnessKillObservation {
+                exit_code: Some(0),
+                signal: None,
+                ..expected
+            },
+            WitnessKillObservation {
+                signal: Some(15),
+                ..expected
+            },
+            WitnessKillObservation {
+                reaped: false,
+                timed_out: true,
+                ..expected
+            },
+            WitnessKillObservation {
+                kill_requested: false,
+                signal: None,
+                ..expected
+            },
+        ];
+        assert!(
+            rejected
+                .iter()
+                .all(|observation| !observation.is_expected_sigkill())
+        );
+    }
+
+    #[test]
+    fn exact_manifest_comparison_detects_same_name_and_length_mutation() {
+        let expected = vec![
+            json!({
+                "basename": "snapshot-1.snapshot",
+                "bytes": 64,
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }),
+            json!({
+                "basename": "snapshot-2.snapshot",
+                "bytes": 64,
+                "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }),
+        ];
+        let unchanged = expected.clone();
+        assert!(exact_manifest_matches(&unchanged, &expected));
+
+        let mut mutated = expected.clone();
+        mutated[0]["sha256"] =
+            json!("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc");
+        assert_eq!(mutated[0]["basename"], expected[0]["basename"]);
+        assert_eq!(mutated[0]["bytes"], expected[0]["bytes"]);
+        assert!(!exact_manifest_matches(&mutated, &expected));
     }
 
     #[test]
