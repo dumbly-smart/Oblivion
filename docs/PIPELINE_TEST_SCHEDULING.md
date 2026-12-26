@@ -17,3 +17,15 @@ The direct contended call recorded 218.319 ms preparation. Other Timeout records
 Strict demo and manual protocol assertions remain strict. On failure only, pipeline tests attach the retained synthetic fixture path and bounded tails of `executor-private.jsonl` and `publication-private.jsonl` (at most 1,024 bytes and four rows from each file). Missing diagnostic files are reported without replacing the original assertion. These private fixture records never enter runtime responses or observer streams. A regression verifies tail retention, size bounds and missing-file handling. The test suite now contains fifteen tests, including that diagnostic regression.
 
 Serial correctness gates do not replace the explicit concurrency, queue-pressure or overload scenarios inside individual tests. They do not select successful runs, suppress errors or change published measurement campaigns. Research `demo-sweep` separately retains and accounts masked runtime failures under its documented policy; strict correctness demos continue to reject them.
+
+## SSE demo correctness fixture (2026-12-26)
+
+`sse_metadata_discovery_precedes_real_mixed_invocation` now sets
+`OBLIVION_EXECUTION_DEADLINE_MS=250`, as its sibling multi-client tests do. The
+derived two-client epoch is 2 x (250 + 50) = 600 ms, inside the 1000 ms limit.
+Its functional assertions are unchanged. Before the change, 20 of 20 isolated
+runs passed; after it, 20 of 20 passed. A clean "before" run does not show the
+earlier flake was absent.
+
+The production default deadline is unchanged. A miss of the default 100 ms
+deadline under local load remains a known limitation, not a fixed defect.

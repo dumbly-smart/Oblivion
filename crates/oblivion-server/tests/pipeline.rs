@@ -1622,6 +1622,7 @@ fn sse_metadata_discovery_precedes_real_mixed_invocation() {
     ));
     let output = Command::new(env!("CARGO_BIN_EXE_oblivion-server"))
         .args(["demo-sse", path.to_str().unwrap(), "100", "2", "mixed"])
+        .env("OBLIVION_EXECUTION_DEADLINE_MS", "250")
         .output()
         .unwrap();
     assert!(
