@@ -99,9 +99,8 @@ The lease serializes authority to publish to one witness slot. It does not
 replicate or locate snapshot files. Runtime snapshots remain in
 OBLIVION_ANCHOR_STATE_DIR on each worker host. A replacement host cannot
 restore the current ORAM state unless it can access the exact snapshot named
-by the witness. Shared authenticated snapshot storage, multi-host recovery,
-network partitions, and broader process failover are not implemented or
-evaluated here.
+by the witness. An opt-in same-host shared-snapshot prototype exists (see [shared snapshots](REMOTE_SHARED_SNAPSHOTS.md)). Cross-host storage, multi-host recovery,
+network partitions, and broader process failover are not evaluated here.
 
 The 30-second lease is a bound for this prototype, not a measured service
 availability target. The renewal loop has a 10-second interval and uses the

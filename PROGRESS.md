@@ -1,6 +1,12 @@
 # Project progress snapshot
 
-**Updated:** 2026-12-02. Remote invocation and checkpoint anchors now use
+**Updated:** 2026-12-26. Added an opt-in same-host shared snapshot backend for remote
+invocation workers (`702e1c987`, fix `fa62f21a7`), with real mTLS worker recovery tests
+and SIGKILL-style local failpoint tests. The full validator at `40169a8f1` passed
+(recorded in `docs/IMPLEMENTATION_STATUS.md`). Multi-host, NFS/SMB and power-loss
+claims remain untested.
+
+**Earlier update: 2026-12-02.** Remote invocation and checkpoint anchors now use
 per-slot expiring writer leases and monotonically increasing fencing tokens.
 The witness checks each token in the same transaction as checkpoint/receipt
 publication. Protocol and SQLite schema are v5; local Unix protocol v2 is

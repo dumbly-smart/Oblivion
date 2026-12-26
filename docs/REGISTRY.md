@@ -25,8 +25,7 @@ must reconcile ambiguous results before retrying.
 
 This crate does not manage signing-key custody, key rotation, threshold
 approval, remote publication, module fetching, or a monotonic anchor service.
-The current `oblivion-server` demo still uses immutable compile-time deployment
-pins; it does not yet route runtime PIR responses through this registry crate.
+The `oblivion-server` process loads a signed registry manifest at startup, verifies it, and checks its record count against the PIR dispatch table. Compile-time deployment pins are still checked in the process path.
 It also does not provide a Merkle inclusion-proof protocol for clients that
 receive only one record instead of verifying the complete catalog.
 

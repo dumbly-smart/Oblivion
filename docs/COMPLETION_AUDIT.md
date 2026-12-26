@@ -12,7 +12,7 @@ Audited 23 October 2026 against the complete [supplied primary roadmap](../Obliv
 
 | Required artifact/behavior | Evidence and accepted boundary |
 | --- | --- |
-| Real Rust workspace and reproducible dependencies | Seven core crates, root Cargo lock, locked research dependencies, separate locked GPL reference workspace; [experiments](EXPERIMENTS.md). The serial local/hosted source gates passed, as recorded below |
+| Real Rust workspace and reproducible dependencies | Nine crates (recorded as seven before 2026-12-26), root Cargo lock, locked research dependencies, separate locked GPL reference workspace; [experiments](EXPERIMENTS.md). The serial local/hosted source gates passed, as recorded below |
 | Client → batcher → two-server PIR registry → padded WASM → ORAM | Actual process path, independent trusted-client output/counter checks, one to four enrolled clients; [runtime integration](RUNTIME_INTEGRATION.md), [architecture](ARCHITECTURE.md), [protocol](PROTOCOL.md) |
 | Five functions and real state isolation | Copy/echo, sum, Fibonacci, noncryptographic checksum and stateful counter; user/dummy namespaces, staged writes and full-state fixed schedule; [execution](EXECUTION_EVALUATION.md), [resources](EXECUTOR_RESOURCES.md). A checksum is not presented as a cryptographic hash |
 | Genuine cryptographic mechanisms and honest trust | Bucket AEAD/fresh remapping, encrypted PIR links with non-collusion, directional invocation AEAD, constrained GGM SSE and OS entropy; [security assumptions](SECURITY_ASSUMPTIONS.md). Ordinary processes are not a TEE |
