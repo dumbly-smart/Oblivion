@@ -29,10 +29,13 @@ exact checkpoint, receipts, absence of a fresh receipt, ORAM counter, and
 snapshot names/lengths/hashes before and after old-request replay, plus two
 fail-closed snapshot fault cases. A schema-3 extension now holds a writer lease
 across witness death, checks that restart preserves the active lease, and
-checks that takeover succeeds after expiry. Its focused checks passed and an
-uncommitted full probe passed once; a clean-source run and archive are pending.
-The schema-2 fail-stop and schema-1 graceful process runs remain archived in
-the [graceful process evidence bundle](../experiments/results/shared-snapshot-recovery-graceful-process-20261226/).
+checks that takeover succeeds after expiry. A clean-source schema-3 run
+passed; its raw report and digest are archived in the
+[lease-recovery evidence bundle](../experiments/results/shared-snapshot-lease-recovery-20261226/).
+The schema-2 fail-stop process run remains in the
+[fail-stop evidence bundle](../experiments/results/shared-snapshot-recovery-failstop-20261226/);
+the schema-1 graceful process run remains in the
+[graceful process evidence bundle](../experiments/results/shared-snapshot-recovery-graceful-process-20261226/).
 The earlier service-thread run remains in the
 [thread evidence bundle](../experiments/results/shared-snapshot-recovery-thread-20261226/).
 See [the probe guide](SHARED_SNAPSHOT_VALIDATION.md). Real NFS,

@@ -1,0 +1,283 @@
+{
+  "actions": [
+    {
+      "assertions": {
+        "counter_is_1": true,
+        "generation_is_1": true,
+        "one_snapshot": true
+      },
+      "authenticated_witness_ready": true,
+      "elapsed_us": 1333922,
+      "exit_code": 0,
+      "generation": 1,
+      "name": "worker_a_commit",
+      "objects": [
+        {
+          "basename": "snap-8c05f0263014928ba78b5ce2a4214d46.snapshot",
+          "bytes": 5060,
+          "gid": 1000,
+          "mode": "0600",
+          "sha256": "f09955f2eb00d8c2bd47146841ec41f7a5c1f141edaeb0c55e05708af7429758",
+          "uid": 1000
+        }
+      ],
+      "ready": true,
+      "witness_pid": 414092,
+      "worker": "a1"
+    },
+    {
+      "assertions": {
+        "checkpoint_and_receipt_continuity": true,
+        "generation_unchanged": true,
+        "object_set_unchanged": true,
+        "response_identical": true
+      },
+      "elapsed_us": 1126625,
+      "exit_code": 0,
+      "generation": 1,
+      "name": "witness_restart_and_b_replay",
+      "objects": [
+        {
+          "basename": "snap-8c05f0263014928ba78b5ce2a4214d46.snapshot",
+          "bytes": 5060,
+          "gid": 1000,
+          "mode": "0600",
+          "sha256": "f09955f2eb00d8c2bd47146841ec41f7a5c1f141edaeb0c55e05708af7429758",
+          "uid": 1000
+        }
+      ],
+      "ready": true,
+      "witness_pid": 414164,
+      "worker": "b1"
+    },
+    {
+      "assertions": {
+        "counter_is_2": true,
+        "generation_is_2": true,
+        "two_snapshots_retained": true
+      },
+      "elapsed_us": 1473341,
+      "exit_code": 0,
+      "generation": 2,
+      "name": "worker_b_commit",
+      "objects": [
+        {
+          "basename": "snap-38b793f490fa7108a1512a305b877047.snapshot",
+          "bytes": 5060,
+          "gid": 1000,
+          "mode": "0600",
+          "sha256": "479780a0dee3c6a37b3e346d5736e0a6e6f7c59f1bb7469bcc829a2bd9bd58f7",
+          "uid": 1000
+        },
+        {
+          "basename": "snap-8c05f0263014928ba78b5ce2a4214d46.snapshot",
+          "bytes": 5060,
+          "gid": 1000,
+          "mode": "0600",
+          "sha256": "f09955f2eb00d8c2bd47146841ec41f7a5c1f141edaeb0c55e05708af7429758",
+          "uid": 1000
+        }
+      ],
+      "ready": true,
+      "worker": "b2"
+    },
+    {
+      "assertions": {
+        "holder_acquired": true,
+        "holder_is_remote_invocation_anchor": true,
+        "renewals_target_witness_b": true
+      },
+      "elapsed_us": 53378,
+      "name": "writer_lease_holder_active"
+    },
+    {
+      "assertions": {
+        "child_reaped": true,
+        "did_not_timeout": true,
+        "expected_sigkill": true,
+        "kill_requested": true,
+        "signal_is_sigkill": true,
+        "was_alive_before_kill": true
+      },
+      "elapsed_us": 20147,
+      "name": "witness_b_sigkill",
+      "process": {
+        "exit_code": null,
+        "signal": 9
+      },
+      "witness_pid": 414164
+    },
+    {
+      "assertions": {
+        "immediate_takeover_rejected_as_active": true,
+        "same_database_reopened": true
+      },
+      "elapsed_us": 58160,
+      "name": "writer_lease_persisted_after_restart",
+      "witness_pid": 414310
+    },
+    {
+      "assertions": {
+        "stale_holder_could_not_renew_against_restarted_witness": true,
+        "takeover_succeeded_after_persisted_lease_expiry": true,
+        "waited_for_expiry": true
+      },
+      "elapsed_us": 29916895,
+      "name": "writer_lease_takeover_after_expiry",
+      "witness_pid": 414310
+    },
+    {
+      "assertions": {
+        "both_receipts_exact": true,
+        "checkpoint_generation_id_secret": true,
+        "distinct_pid": true,
+        "exact_two_object_manifest_and_hashes": true,
+        "fresh_token_absent": true,
+        "oram_counter_is_2": true,
+        "pre_replay_continuity": true
+      },
+      "elapsed_us": 527357,
+      "name": "witness_c_reopen_continuity",
+      "witness_pid": 414310
+    },
+    {
+      "assertions": {
+        "generation_not_rolled_back": true,
+        "post_replay_continuity": true,
+        "pre_replay_continuity": true,
+        "response_identical": true,
+        "two_snapshots_retained": true
+      },
+      "elapsed_us": 1923021,
+      "exit_code": 0,
+      "generation": 2,
+      "name": "a_replay_after_sigkill_and_c_restart",
+      "objects": [
+        {
+          "basename": "snap-38b793f490fa7108a1512a305b877047.snapshot",
+          "bytes": 5060,
+          "gid": 1000,
+          "mode": "0600",
+          "sha256": "479780a0dee3c6a37b3e346d5736e0a6e6f7c59f1bb7469bcc829a2bd9bd58f7",
+          "uid": 1000
+        },
+        {
+          "basename": "snap-8c05f0263014928ba78b5ce2a4214d46.snapshot",
+          "bytes": 5060,
+          "gid": 1000,
+          "mode": "0600",
+          "sha256": "f09955f2eb00d8c2bd47146841ec41f7a5c1f141edaeb0c55e05708af7429758",
+          "uid": 1000
+        }
+      ],
+      "ready": true,
+      "witness_pid": 414310,
+      "worker": "a2"
+    },
+    {
+      "assertions": {
+        "checkpoint_generation_and_secret_unchanged": true,
+        "expected_failure_cause": true,
+        "healthy_replay_succeeded": true,
+        "no_ready_byte": true,
+        "nonzero_normal_exit": true,
+        "original_objects_and_counter_unchanged": true,
+        "receipts_unchanged_and_fresh_token_absent": true
+      },
+      "cause": "missing_snapshot",
+      "elapsed_us": 2213045,
+      "expected_fail_closed_startup": true,
+      "name": "missing_current_snapshot_fail_closed",
+      "process": {
+        "kind": "exit_code",
+        "value": 1
+      },
+      "readiness": "eof_before_ready"
+    },
+    {
+      "assertions": {
+        "checkpoint_generation_and_secret_unchanged": true,
+        "expected_failure_cause": true,
+        "healthy_replay_succeeded": true,
+        "no_ready_byte": true,
+        "nonzero_normal_exit": true,
+        "original_objects_and_counter_unchanged": true,
+        "receipts_unchanged_and_fresh_token_absent": true
+      },
+      "cause": "snapshot_integrity_failure",
+      "elapsed_us": 2173972,
+      "expected_fail_closed_startup": true,
+      "name": "tampered_current_snapshot_fail_closed",
+      "process": {
+        "kind": "exit_code",
+        "value": 1
+      },
+      "readiness": "eof_before_ready"
+    }
+  ],
+  "failure_code": null,
+  "host": {
+    "arch": "x86_64",
+    "egid": 1000,
+    "euid": 1000,
+    "kernel": "6.18.68-1-lts",
+    "os": "linux"
+  },
+  "mount": {
+    "flags": [
+      "rw",
+      "nosuid",
+      "nodev"
+    ],
+    "fstype": "tmpfs",
+    "mount_id": "32"
+  },
+  "outcome": "passed",
+  "parent_pid": 414065,
+  "run_id": "probe-414065-1798270570109281404",
+  "schema_version": 3,
+  "source": {
+    "dirty": false,
+    "probe_sha256": "bb6d0390134ef88604b290809dce8c8f06d9eac5ef349417297ff241f223e3db",
+    "revision": "fbe2fca57ef58e7d7cf56ac92f7754badf952dc5",
+    "worker_sha256": "8c7fe0b319ca43f2a97b23c620aa5852c0e93aa974cb170971fbba12dd3cd446"
+  },
+  "started_utc": 1798270570,
+  "topology": "same_host",
+  "witness_processes": [
+    {
+      "exit_code": 0,
+      "pid": 414092,
+      "stage": "before_restart"
+    },
+    {
+      "checkpoint_and_receipt_continuity": true,
+      "database_reopened": true,
+      "pid": 414164,
+      "stage": "after_restart"
+    },
+    {
+      "elapsed_us": 20147,
+      "exit_code": null,
+      "kill_requested": true,
+      "pid": 414164,
+      "reaped": true,
+      "signal": 9,
+      "stage": "b_sigkill",
+      "timed_out": false,
+      "was_alive_before_kill": true
+    },
+    {
+      "checkpoint_receipts_counter_and_object_manifest_unchanged": true,
+      "database_reopened": true,
+      "pid": 414310,
+      "stage": "c_reopened_after_sigkill"
+    },
+    {
+      "exit_code": 0,
+      "pid": 414310,
+      "stage": "c_after_probe"
+    }
+  ],
+  "witness_restart_kind": "same_database_and_key_process_restart"
+}

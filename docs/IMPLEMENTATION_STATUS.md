@@ -8,7 +8,9 @@ rejects immediate lease takeover, then grants a replacement lease after the
 30-second expiry. The trial takes about 30 seconds and is part of the opt-in
 operator probe, not the short Cargo test tier. The recovered holder and stale
 holder are released before exact checkpoint, receipt, counter, object-manifest
-and replay checks. A schema-3 clean-source evidence run is pending.
+and replay checks. The clean-source schema-3 trial passed; its wait from
+recovery polling start to takeover was 29.917 seconds. Raw evidence is in the
+[lease recovery bundle](../experiments/results/shared-snapshot-lease-recovery-20261226/).
 
 The earlier schema-2 fail-stop process-only result remains in the
 [fail-stop process evidence bundle](../experiments/results/shared-snapshot-recovery-failstop-20261226/).
@@ -21,10 +23,11 @@ epoch-sweep tests, then passed 24/25 pipeline tests. The remaining
 is recorded as an unresolved timing-sensitive failure; no passing full server
 suite is claimed for this increment. The full workspace suite was not run.
 
-This process test proves only that an idle process can be killed after an
-acknowledged commit and that another process can reopen the same local
-database. It does not test an in-flight transaction, kernel/filesystem loss,
-power failure, storage-server failure, cross-host access, or lease takeover.
+These process tests prove only that an idle witness can be killed after an
+acknowledged commit, another process can reopen the same local database, and
+one persisted writer lease blocks and later permits takeover after expiry.
+They do not test an in-flight transaction, kernel/filesystem loss, power
+failure, storage-server failure, cross-host access, or clock faults.
 
 Added `scripts/probe-shared-snapshots.sh` and the standalone
 `shared-snapshot-probe` example. It uses actual executor worker processes,
