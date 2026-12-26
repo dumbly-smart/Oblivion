@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "seed": 20270970,
+  "trials": 5,
+  "sessions": 8,
+  "workloads": [
+    "uniform"
+  ],
+  "simulation": {
+    "duration": 300,
+    "epoch": 1,
+    "service": 0.2,
+    "cold_start": 0.8,
+    "initial": 1,
+    "maximum": 8,
+    "functions": 2,
+    "queue_limit": 128,
+    "slo": 1.5,
+    "utilization": 0.7,
+    "alpha": 0.35,
+    "quantum": 2,
+    "hysteresis": 3,
+    "noise_scale": 2,
+    "low_rate": 2,
+    "high_rate": 12,
+    "price_per_instance_second": 1e-05
+  },
+  "imports": [
+    {
+      "path": "experiments/results/azure-trace-scenario-20261226/azure-trace-imported.csv",
+      "provenance": "Azure Functions 2019 trace, Shahrad et al., USENIX ATC 2020, CC-BY 4.0; day 1, minutes 0 to 4, two busiest functions by total count; arrivals placed uniformly within each minute"
+    }
+  ]
+}

@@ -150,7 +150,7 @@ All three jobs in [hosted run 39971009249](https://github.com/dumbly-smart/Obliv
 | A04 | At least one policy dominates naive on leakage/cost plane | Complete nominal comparison; SLO target limited | A20 shows fixed-capacity nominal leakage/cost improvements for stated workloads and prices, with poor burst/SLO behavior retained. The roadmap does not require universal SLO-feasible statistically significant dominance. |
 | A05 | Burst sensitivity and identity-independent fixed-capacity cold starts | Complete, simulation scope | A20 compares four workload families and fixed prewarmed capacity with actual simulator waiting/readiness/cold-start events. Burst SLO failures are explicit; no measured cloud cold-start distribution or real worker pool is claimed. |
 | A06 | Real prewarmed runtime pool / Kubernetes | Extension | Fixed initial capacity is implemented in the selected simulator. Real runtime provisioning is optional; Kubernetes is explicitly outside the roadmap scope. |
-| A07 | Synthetic or licensed real arrival trace input | Complete selected synthetic study | The roadmap permits synthetic Zipf/diurnal/burst inputs when no verified real trace is imported. A20 records those inputs; a validated CSV importer exists. A future external trace requires separate source/license provenance. |
+| A07 | Synthetic or licensed real arrival trace input | Complete selected synthetic study | The roadmap permits synthetic Zipf/diurnal/burst inputs when no verified real trace is imported. A20 records those inputs; a validated CSV importer exists. A future external trace requires separate source/license provenance. A2 adds one Azure Functions 2019 five-minute window (CC-BY-4.0; archive SHA-256 `aff8b3ca…`) through the validated importer. The window offers about 29 times the configured simulator capacity, so every policy saturates and the run does not compare policies. See [AUTOSCALER_AZURE_20261226.md](AUTOSCALER_AZURE_20261226.md). |
 | A08 | Formal privacy for noisy policy | Extension | Noise remains an engineering policy input; no adjacency, sensitivity, epsilon/delta or composition guarantee is claimed. |
 
 ## L7: Attacks and evaluation (§8, weeks 7/11)
@@ -222,7 +222,7 @@ changes status by this classification.
 | P07 | a, c | DPF decision only (a, F1); YPIR CPU and non-collusion in practice (c) |
 | B07 | a, b, c | DP cover (a, C1-C3), load-inference study (b, C4), reviewer (c) |
 | A06 | a, c | Ready-instance pool (a, K1); cloud capacity and cold start (c) |
-| A07 | b, c | Azure trace scenario (b, A1-A2); real presence traces (c) |
+| A07 | b, c | Azure trace scenario (b; A1-A2 done, window overloads the simulator, redesign is a decision); real presence traces (c) |
 | A08 | a | Covered by the bounded-DP cover mechanism when it lands (C1-C3) |
 | S10 | a, b | Deletion construction and oracle (a, S1-S3); inference study (b, S4) |
 | H12 | b | Permutation-corrected information estimate (M1) |
