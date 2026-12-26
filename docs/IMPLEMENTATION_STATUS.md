@@ -2,6 +2,26 @@
 
 ## 2026-12-26: shared snapshot recovery probe
 
+Added an opt-in `test-failpoints` Cargo feature and a Unix socket barrier at
+the exact point after snapshot publication and before the witness commit call.
+The integration test kills the worker while it is blocked there, then verifies
+that the anchor still has generation 1 and the old receipt, has no receipt for
+the interrupted signed request, and has one unreferenced snapshot. A
+replacement worker prunes that orphan, replays the old request unchanged,
+retries the same signed request to generation 2, and replays it without a
+second state advance. This test is local-anchor/local-snapshot evidence; the
+feature and hook are absent from default builds. The focused test passed 1/1:
+
+```sh
+TMPDIR=/dev/shm \
+  cargo test --locked -p oblivion-server --features test-failpoints \
+    --test commit_window -- --test-threads=1
+```
+
+Warning-denied Clippy passed for server all-targets with `test-failpoints`
+enabled. The remote mTLS plus shared-filesystem publish-before-commit window
+remains untested.
+
 The probe now retains an idle mTLS invocation holder while witness B is killed
 after generation 2. Witness C opens the same database at a different endpoint,
 rejects immediate lease takeover, then grants a replacement lease after the
@@ -15,8 +35,6 @@ recovery polling start to takeover was 29.917 seconds. Raw evidence is in the
 The earlier schema-2 fail-stop process-only result remains in the
 [fail-stop process evidence bundle](../experiments/results/shared-snapshot-recovery-failstop-20261226/).
 
-The clean-source lease trial is preserved in the
-[lease recovery evidence bundle](../experiments/results/shared-snapshot-lease-recovery-20261226/).
 Formatting, warning-denied server Clippy, and the focused example tests pass
 (7/7). One serial server run passed 2 library, 18 binary, and 4 epoch-sweep
 tests but missed the pipeline test

@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+default = []
+test-failpoints = []
+
 [dependencies]
 cpu-time = "1.0.0"
 oblivion-sse = { path = "../oblivion-sse" }

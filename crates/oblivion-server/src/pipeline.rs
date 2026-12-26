@@ -542,6 +542,10 @@ impl DurableState {
                 Some(snapshot_path),
             )
         };
+        #[cfg(feature = "test-failpoints")]
+        if snapshot_path.is_some() {
+            pause_after_snapshot_publication_for_test()?;
+        }
         let record = CheckpointAnchorRecord::new(&snapshot_id, secret_handle.as_slice())?;
         let result =
             self.invocation_anchor
@@ -593,6 +597,23 @@ impl DurableState {
         }
         Ok(receipt.response().to_vec())
     }
+}
+
+#[cfg(all(unix, feature = "test-failpoints"))]
+fn pause_after_snapshot_publication_for_test() -> Result<()> {
+    const EVENT: &[u8; 5] = b"OBPP\x01";
+    let Some(path) = std::env::var_os("OBLIVION_TEST_PAUSE_AFTER_SNAPSHOT_PUBLISH") else {
+        return Ok(());
+    };
+    let mut stream = std::os::unix::net::UnixStream::connect(path)?;
+    stream.write_all(EVENT)?;
+    stream.flush()?;
+    let mut release = [0; 1];
+    stream.read_exact(&mut release)?;
+    if release != [1] {
+        return Err("invalid test failpoint release byte".into());
+    }
+    Ok(())
 }
 
 #[cfg(unix)]

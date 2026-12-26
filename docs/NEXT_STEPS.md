@@ -57,6 +57,14 @@ Record UID mapping, mount behavior, failure handling, and crash durability
 separately. Local filesystem evidence cannot substitute for those deployment
 checks.
 
+The `test-failpoints` local integration test now covers the worker death
+window after local snapshot publication and before the anchor commit. Next,
+adapt that deterministic barrier to the remote mTLS/shared-snapshot path so
+the test observes an orphaned shared object while confirming the witness
+generation and receipts remain at the prior state. Keep it behind the same
+opt-in test feature; real mount and multi-host claims still require external
+deployment facilities.
+
 One full workspace attempt missed the `original_demo_defaults_remain_eight_epochs_and_150ms_per_client`
 deadline; its isolated rerun passed. A second full serial workspace run passed
 all displayed tests, with the million-operation ORAM stress test intentionally
