@@ -1,5 +1,6 @@
 //! Two-server XOR PIR. Privacy requires non-collusion; answers are not authenticated.
 //! Each server scans every record. Database size, timing and dimensions are public.
+pub mod dpf;
 pub mod secure;
 pub mod sqrt;
 pub mod wire;
@@ -19,6 +20,8 @@ pub enum Error {
     Shape,
     #[error("secure randomness unavailable")]
     Randomness,
+    #[error("DPF key is malformed or cannot be evaluated")]
+    Dpf,
     #[error("invalid wire protocol version or header")]
     Protocol,
     #[error("authentication failed")]

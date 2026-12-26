@@ -7,6 +7,10 @@ rust-version.workspace = true
 
 [dependencies]
 chacha20poly1305.workspace = true
+# Optional DPF backend (module `dpf`). prio is MPL-2.0; see docs/DPF_PIR_DECISION.md.
+prio = { version = "=0.18.1", features = ["experimental"] }
+rand_core_10 = { package = "rand_core", version = "0.10" }
+subtle = "2"
 hkdf.workspace = true
 sha2.workspace = true
 rand.workspace = true
