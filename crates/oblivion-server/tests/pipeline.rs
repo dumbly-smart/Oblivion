@@ -4,6 +4,18 @@ use oblivion_server::invocation::sign_request;
 use rand::RngCore;
 use std::{fs, process::Command};
 
+fn test_temp_root(prefix: &str) -> std::path::PathBuf {
+    let base = std::env::var_os("OBLIVION_TEST_TEMP_ROOT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    fs::create_dir_all(&base).unwrap();
+    base.join(format!(
+        "{prefix}-{}-{}",
+        std::process::id(),
+        rand::rngs::OsRng.next_u64()
+    ))
+}
+
 // Called only by failed assertions for these synthetic integration fixtures.
 // Never attach private runtime records to the public protocol or observer log.
 fn fixture_diagnostics(path: &std::path::Path) -> String {
@@ -1032,10 +1044,7 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
     };
     use zeroize::Zeroizing;
 
-    let root = std::env::temp_dir().join(format!(
-        "oblivion-remote-durable-worker-{}",
-        rand::rngs::OsRng.next_u64()
-    ));
+    let root = test_temp_root("oblivion-remote-durable-worker");
     fs::create_dir(&root).unwrap();
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
 
@@ -1063,6 +1072,10 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
     let server_key_path = root.join("witness-key.pem");
     let client_cert_path = root.join("worker-cert.pem");
     let client_key_path = root.join("worker-key.pem");
+    let shared_snapshot_root = root.join("shared-snapshots");
+    fs::create_dir(&shared_snapshot_root).unwrap();
+    let shared_snapshot_dir = shared_snapshot_root.join("slot-server-state-v1");
+    fs::create_dir(&shared_snapshot_dir).unwrap();
     fs::write(&ca_path, ca.pem()).unwrap();
     fs::write(&server_cert_path, server_cert.pem()).unwrap();
     fs::write(&server_key_path, server_key.serialize_pem()).unwrap();
@@ -1109,6 +1122,7 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
             .args(["executor-worker", output_dir.to_str().unwrap()])
             .env_remove("OBLIVION_ANCHOR_SOCKET")
             .env_remove("OBLIVION_ANCHOR_STATE_DIR")
+            .env_remove("OBLIVION_SHARED_SNAPSHOT_DIR")
             .env_remove("OBLIVION_INVOCATION_ANCHOR_MTLS_ADDRESS")
             .env_remove("OBLIVION_INVOCATION_ANCHOR_MTLS_SERVER_NAME")
             .env_remove("OBLIVION_INVOCATION_ANCHOR_MTLS_SLOT")
@@ -1125,6 +1139,7 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
             .env_remove("OBLIVION_REGISTRY_ANCHOR_MTLS_CLIENT_CERT_PEM")
             .env_remove("OBLIVION_REGISTRY_ANCHOR_MTLS_CLIENT_KEY_PEM")
             .env("OBLIVION_ANCHOR_STATE_DIR", state_dir)
+            .env("OBLIVION_SHARED_SNAPSHOT_DIR", &shared_snapshot_root)
             .env("OBLIVION_EXECUTION_DEADLINE_MS", "250")
             .env(
                 "OBLIVION_INVOCATION_ANCHOR_MTLS_ADDRESS",
@@ -1198,11 +1213,11 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
     let first_token = sign_request(&mut first_payload, 0, [0x42; 16], &signing_key);
     let warmup_payload = [0; PAYLOAD_BYTES];
 
-    let state_dir = root.join("state");
+    let first_state_dir = root.join("state-first");
     let (first_address, first_shutdown, first_thread) = start_witness();
     let first_response = run_worker(
         "first-run",
-        &state_dir,
+        &first_state_dir,
         first_address,
         &[(0, warmup_payload), (1, first_payload)],
     )[1];
@@ -1217,7 +1232,7 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
         .expect("remote witness should retain the committed receipt");
     assert_eq!(first_receipt.response(), first_response);
     assert_eq!(first_receipt.generation(), 1);
-    let snapshot_dir = state_dir.join("snapshots");
+    let snapshot_dir = shared_snapshot_dir.clone();
     let snapshots = || {
         fs::read_dir(&snapshot_dir)
             .unwrap()
@@ -1246,7 +1261,7 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
     let (second_address, second_shutdown, second_thread) = start_witness();
     let replay = run_worker(
         "replay-run",
-        &state_dir,
+        &root.join("state-replay"),
         second_address,
         &[(0, warmup_payload), (1, first_payload)],
     )[1];
@@ -1279,7 +1294,7 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
     let next_token = sign_request(&mut next_payload, 0, [0x43; 16], &signing_key);
     let next_response = run_worker(
         "next-run",
-        &state_dir,
+        &root.join("state-next"),
         second_address,
         &[(0, warmup_payload), (1, next_payload)],
     )[1];
@@ -1288,7 +1303,7 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
         u32::from_le_bytes(next_response[1..5].try_into().unwrap()),
         2
     );
-    assert_eq!(snapshots(), 1, "only the latest anchored snapshot is kept");
+    assert_eq!(snapshots(), 2, "shared snapshots remain append-only");
     let mut final_anchor = invocation_client(second_address);
     let next_receipt = final_anchor.load(&next_token).unwrap().unwrap();
     assert_eq!(next_receipt.generation(), 2);
@@ -1303,12 +1318,12 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
     drop(final_anchor);
     let old_replay = run_worker(
         "old-replay-run",
-        &state_dir,
+        &root.join("state-old-replay"),
         second_address,
         &[(0, warmup_payload), (1, first_payload)],
     )[1];
     assert_eq!(old_replay, first_response);
-    assert_eq!(snapshots(), 1, "an old replay must not create a snapshot");
+    assert_eq!(snapshots(), 2, "an old replay must not create a snapshot");
     assert_eq!(snapshot_counter(second_address), 2);
     let mut after_old_replay = invocation_client(second_address);
     assert_eq!(
@@ -1321,6 +1336,50 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
     );
     second_shutdown.send(()).unwrap();
     second_thread.join().unwrap().unwrap();
+    let _ = fs::remove_dir_all(root);
+}
+
+#[cfg(unix)]
+#[test]
+fn shared_snapshot_root_is_rejected_without_remote_anchor_configuration() {
+    use oblivion_batcher::Endpoint;
+    use std::{io::Read, process::Stdio};
+
+    let root = test_temp_root("oblivion-shared-config");
+    fs::create_dir(&root).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oblivion-server"))
+        .args(["executor-worker", root.join("output").to_str().unwrap()])
+        .env_remove("OBLIVION_ANCHOR_SOCKET")
+        .env_remove("OBLIVION_ANCHOR_STATE_DIR")
+        .env_remove("OBLIVION_INVOCATION_ANCHOR_MTLS_ADDRESS")
+        .env_remove("OBLIVION_INVOCATION_ANCHOR_MTLS_SERVER_NAME")
+        .env_remove("OBLIVION_INVOCATION_ANCHOR_MTLS_SLOT")
+        .env_remove("OBLIVION_INVOCATION_ANCHOR_MTLS_CA_PEM")
+        .env_remove("OBLIVION_INVOCATION_ANCHOR_MTLS_CLIENT_CERT_PEM")
+        .env_remove("OBLIVION_INVOCATION_ANCHOR_MTLS_CLIENT_KEY_PEM")
+        .env("OBLIVION_SHARED_SNAPSHOT_DIR", &root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let _client = Endpoint::provision_over_pipe(0, &mut input).unwrap();
+    drop(input);
+    let status = child.wait().unwrap();
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+
+    assert!(!status.success());
+    assert!(
+        stderr.contains("OBLIVION_SHARED_SNAPSHOT_DIR requires remote mTLS"),
+        "unexpected worker error: {stderr}"
+    );
     let _ = fs::remove_dir_all(root);
 }
 

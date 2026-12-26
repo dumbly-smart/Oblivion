@@ -25,6 +25,10 @@ use std::{
 use zeroize::Zeroizing;
 
 #[cfg(unix)]
+#[path = "snapshot.rs"]
+mod snapshot;
+
+#[cfg(unix)]
 use oblivion_anchor::{
     Error as AnchorError, InvocationReceipt, TlsInvocationAnchor, UnixAnchorClient,
     UnixInvocationAnchor,
@@ -60,6 +64,7 @@ enum InvocationAnchorConfig {
         client_cert_pem: PathBuf,
         client_key_pem: PathBuf,
         state_dir: PathBuf,
+        shared_snapshot_root: Option<PathBuf>,
     },
 }
 
@@ -68,6 +73,7 @@ impl InvocationAnchorConfig {
     fn from_environment() -> Result<Option<Self>> {
         let local_socket = std::env::var_os("OBLIVION_ANCHOR_SOCKET");
         let state_dir = std::env::var_os("OBLIVION_ANCHOR_STATE_DIR");
+        let shared_snapshot_root = std::env::var_os("OBLIVION_SHARED_SNAPSHOT_DIR");
         let setting_names = [
             "OBLIVION_INVOCATION_ANCHOR_MTLS_ADDRESS",
             "OBLIVION_INVOCATION_ANCHOR_MTLS_SERVER_NAME",
@@ -86,6 +92,12 @@ impl InvocationAnchorConfig {
             );
         }
         if remote_count == 0 {
+            if shared_snapshot_root.is_some() {
+                return Err(
+                    "OBLIVION_SHARED_SNAPSHOT_DIR requires remote mTLS invocation anchor settings"
+                        .into(),
+                );
+            }
             return match (local_socket, state_dir) {
                 (None, None) => Ok(None),
                 (Some(_), None) | (None, Some(_)) => Err(
@@ -143,6 +155,7 @@ impl InvocationAnchorConfig {
             client_cert_pem: client_cert_pem.into(),
             client_key_pem: client_key_pem.into(),
             state_dir: state_dir.into(),
+            shared_snapshot_root: shared_snapshot_root.map(PathBuf::from),
         }))
     }
 }
@@ -155,7 +168,11 @@ enum InvocationAnchor {
 
 #[cfg(unix)]
 struct DurableState {
+    /// Private per-worker staging directory. In local-anchor mode it also
+    /// contains the anchored snapshot objects.
     snapshot_dir: std::path::PathBuf,
+    /// Shared snapshot objects are append-only while workers are running.
+    shared_snapshots: Option<snapshot::SnapshotStore>,
     generation: Option<u64>,
     current_snapshot_id: Option<String>,
     current_secret_handle: Option<Zeroizing<Vec<u8>>>,
@@ -214,6 +231,7 @@ impl WorkerState {
         #[cfg(not(unix))]
         if std::env::var_os("OBLIVION_ANCHOR_SOCKET").is_some()
             || std::env::var_os("OBLIVION_ANCHOR_STATE_DIR").is_some()
+            || std::env::var_os("OBLIVION_SHARED_SNAPSHOT_DIR").is_some()
             || [
                 "OBLIVION_INVOCATION_ANCHOR_MTLS_ADDRESS",
                 "OBLIVION_INVOCATION_ANCHOR_MTLS_SERVER_NAME",
@@ -243,7 +261,7 @@ impl WorkerState {
     ) -> Result<Self> {
         use std::os::unix::fs::PermissionsExt;
 
-        let (state_dir, invocation_anchor, current) = match anchor_config {
+        let (state_dir, invocation_anchor, current, shared_snapshots) = match anchor_config {
             InvocationAnchorConfig::LocalSocket { socket, state_dir } => {
                 let invocation_anchor = InvocationAnchor::Local(UnixAnchorClient::invocation(
                     &socket,
@@ -252,7 +270,7 @@ impl WorkerState {
                 let mut checkpoint_anchor =
                     UnixAnchorClient::checkpoint(&socket, "server-state-v1")?;
                 let current = checkpoint_anchor.load()?;
-                (state_dir, invocation_anchor, current)
+                (state_dir, invocation_anchor, current, None)
             }
             InvocationAnchorConfig::RemoteMtls {
                 address,
@@ -262,7 +280,12 @@ impl WorkerState {
                 client_cert_pem,
                 client_key_pem,
                 state_dir,
+                shared_snapshot_root,
             } => {
+                let shared_snapshots = shared_snapshot_root
+                    .as_deref()
+                    .map(|root| snapshot::SnapshotStore::open_shared(root, &slot))
+                    .transpose()?;
                 let tls = mtls_client_config_from_pem(&ca_pem, &client_cert_pem, &client_key_pem)?;
                 let mut invocation_anchor =
                     TlsInvocationAnchor::new(address, &server_name, &slot, tls, PAYLOAD_BYTES)?;
@@ -271,6 +294,7 @@ impl WorkerState {
                     state_dir,
                     InvocationAnchor::Remote(invocation_anchor),
                     current,
+                    shared_snapshots,
                 )
             }
         };
@@ -288,6 +312,15 @@ impl WorkerState {
             return Err("anchor snapshot directory must be a real directory".into());
         }
         fs::set_permissions(&snapshot_dir, fs::Permissions::from_mode(0o700))?;
+        if let Some(shared) = &shared_snapshots {
+            let local = fs::canonicalize(&state_dir)?;
+            if shared.overlaps_path(&local) {
+                return Err(
+                    "shared snapshot directory must not overlap the private worker state directory"
+                        .into(),
+                );
+            }
+        }
 
         let generation = current.as_ref().map(|record| record.generation());
         let current_snapshot_id = current
@@ -296,31 +329,59 @@ impl WorkerState {
         let current_secret_handle = current
             .as_ref()
             .map(|record| Zeroizing::new(record.secret_handle().to_vec()));
-        if current.is_none() && fs::read_dir(&snapshot_dir)?.next().transpose()?.is_some() {
-            return Err("unanchored snapshots exist but no checkpoint is present".into());
+        if current.is_none() {
+            let private_objects = fs::read_dir(&snapshot_dir)?.next().transpose()?.is_some();
+            let shared_objects = shared_snapshots
+                .as_ref()
+                .map(snapshot::SnapshotStore::has_any_objects)
+                .transpose()?
+                .unwrap_or(false);
+            if private_objects || shared_objects {
+                return Err("unanchored snapshots exist but no checkpoint is present".into());
+            }
         }
         let store = if let Some(record) = current {
             if !safe_snapshot_id(record.snapshot_id()) {
                 return Err("anchor returned an invalid snapshot identifier".into());
             }
-            let snapshot = snapshot_dir.join(format!("{}.snapshot", record.snapshot_id()));
-            let metadata = fs::symlink_metadata(&snapshot)?;
-            if !metadata.is_file() || metadata.file_type().is_symlink() {
-                return Err("anchored snapshot must be a regular file".into());
-            }
             let trusted = TrustedCheckpoint::from_secret_bytes(record.secret_handle())?;
             if trusted.generation() != record.generation() {
                 return Err("anchor checkpoint handle generation mismatch".into());
             }
-            PathOram::restore(snapshot, &trusted, MemoryBackend::default())?
+            let (snapshot, copied_to_private) = if let Some(shared) = &shared_snapshots {
+                (
+                    shared.copy_to_private_staging(record.snapshot_id(), &snapshot_dir)?,
+                    true,
+                )
+            } else {
+                let path = snapshot_dir.join(format!("{}.snapshot", record.snapshot_id()));
+                let metadata = fs::symlink_metadata(&path)?;
+                if !metadata.is_file() || metadata.file_type().is_symlink() {
+                    return Err("anchored snapshot must be a regular file".into());
+                }
+                (path, false)
+            };
+            let restored = PathOram::restore(&snapshot, &trusted, MemoryBackend::default());
+            if copied_to_private {
+                remove_snapshot(&snapshot)?;
+            }
+            restored?
         } else {
             PathOram::new(config, MemoryBackend::default())?
         };
-        prune_snapshots(&snapshot_dir, current_snapshot_id.as_deref())?;
+        if shared_snapshots.is_some() {
+            // This is private worker staging, so stale local files may be
+            // removed. Shared snapshot objects are append-only and never
+            // pruned by a worker.
+            prune_snapshots(&snapshot_dir, None)?;
+        } else {
+            prune_snapshots(&snapshot_dir, current_snapshot_id.as_deref())?;
+        }
         Ok(Self {
             store: Arc::new(Mutex::new(store)),
             durable: Some(DurableState {
                 snapshot_dir,
+                shared_snapshots,
                 generation,
                 current_snapshot_id,
                 current_secret_handle,
@@ -384,6 +445,13 @@ fn prune_snapshots(snapshot_dir: &Path, keep_snapshot_id: Option<&str>) -> Resul
 
 #[cfg(unix)]
 impl DurableState {
+    fn cleanup_new_snapshot(&self, snapshot: &Path) -> Result<()> {
+        if self.shared_snapshots.is_none() {
+            remove_snapshot(snapshot)?;
+        }
+        Ok(())
+    }
+
     fn load_receipt(
         &self,
         invocation: &oblivion_anchor::SignedInvocationId,
@@ -426,16 +494,32 @@ impl DurableState {
             OsRng.try_fill_bytes(&mut random_id)?;
             let suffix: String = random_id.iter().map(|byte| format!("{byte:02x}")).collect();
             let snapshot_id = format!("snap-{suffix}");
-            let snapshot_path = self.snapshot_dir.join(format!("{snapshot_id}.snapshot"));
-            let checkpoint = store.checkpoint(&snapshot_path)?;
+            let staged_path = self.snapshot_dir.join(format!("{snapshot_id}.snapshot"));
+            let checkpoint = store.checkpoint(&staged_path)?;
             let next_generation = expected_generation
                 .unwrap_or(0)
                 .checked_add(1)
                 .ok_or("ORAM checkpoint generation exhausted")?;
             if checkpoint.generation() != next_generation {
-                remove_snapshot(&snapshot_path)?;
+                remove_snapshot(&staged_path)?;
                 return Err("ORAM checkpoint generation does not follow anchor generation".into());
             }
+            let snapshot_path = if let Some(shared) = &self.shared_snapshots {
+                let published = shared.publish(&snapshot_id, &staged_path);
+                let removed_stage = remove_snapshot(&staged_path);
+                match published {
+                    Ok(path) => {
+                        removed_stage?;
+                        path
+                    }
+                    Err(error) => {
+                        removed_stage?;
+                        return Err(error.into());
+                    }
+                }
+            } else {
+                staged_path
+            };
             let secret_handle = checkpoint.to_secret_bytes();
             (
                 snapshot_id,
@@ -455,7 +539,7 @@ impl DurableState {
                     Ok(receipt) => receipt,
                     Err(AnchorError::Conflict) => {
                         if let Some(path) = &snapshot_path {
-                            remove_snapshot(path)?;
+                            self.cleanup_new_snapshot(path)?;
                         }
                         return Err("anchor did not confirm the exact invocation receipt".into());
                     }
@@ -464,7 +548,7 @@ impl DurableState {
             }
             Err(error) => {
                 if let Some(path) = &snapshot_path {
-                    remove_snapshot(path)?;
+                    self.cleanup_new_snapshot(path)?;
                 }
                 return Err(error.into());
             }
@@ -481,7 +565,7 @@ impl DurableState {
         };
         if !matches {
             if let Some(path) = &snapshot_path {
-                remove_snapshot(path)?;
+                self.cleanup_new_snapshot(path)?;
             }
             return Err("invocation receipt does not match the committed checkpoint".into());
         }
@@ -489,7 +573,9 @@ impl DurableState {
             self.generation = Some(receipt.generation());
             self.current_snapshot_id = Some(receipt.snapshot_id().to_owned());
             self.current_secret_handle = Some(secret_handle);
-            prune_snapshots(&self.snapshot_dir, Some(receipt.snapshot_id()))?;
+            if self.shared_snapshots.is_none() {
+                prune_snapshots(&self.snapshot_dir, Some(receipt.snapshot_id()))?;
+            }
         }
         Ok(receipt.response().to_vec())
     }
