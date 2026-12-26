@@ -9,8 +9,8 @@ starts witness C with a distinct PID over the same database and key. C must
 reopen the exact checkpoint and receipts, find no fresh receipt, preserve the
 counter and exact two-object hash manifest, and preserve all of them across
 old-request replay. The schema-2 probe also re-runs both fail-closed snapshot
-fixtures through C. A clean-source evidence bundle is pending a final probe
-run and capture.
+fixtures through C. The clean-source schema-2 result is stored in the
+[fail-stop process evidence bundle](../experiments/results/shared-snapshot-recovery-failstop-20261226/).
 
 Formatting, warning-denied server Clippy, and the focused example tests pass
 (7/7). A serial complete server run passed 2 library, 18 binary, and 4
@@ -40,7 +40,7 @@ raw paths, credentials, payloads, handles, and process logs. See
 The graceful A-to-B process probe passed against fresh local `tmpfs` roots.
 Its clean-source schema-1 run is preserved in the
 [graceful process evidence bundle](../experiments/results/shared-snapshot-recovery-graceful-process-20261226/).
-The schema-2 fail-stop run will be preserved separately in the
+The schema-2 fail-stop run is preserved separately in the
 [fail-stop process evidence bundle](../experiments/results/shared-snapshot-recovery-failstop-20261226/).
 The earlier six-action service-thread run from `20c8ddeec` remains in the
 [thread evidence bundle](../experiments/results/shared-snapshot-recovery-thread-20261226/).

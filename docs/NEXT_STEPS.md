@@ -27,8 +27,8 @@ process, then kills an idle witness with SIGKILL after an acknowledged
 generation-2 commit and opens the same database in a third process. It checks
 exact checkpoint, receipts, absence of a fresh receipt, ORAM counter, and
 snapshot names/lengths/hashes before and after old-request replay, plus two
-fail-closed snapshot fault cases. The schema-2 fail-stop run must be rerun from
-clean source and archived; the schema-1 graceful process run is retained in
+fail-closed snapshot fault cases. One clean-source schema-2 fail-stop run is
+archived; the schema-1 graceful process run is retained in
 the [graceful process evidence bundle](../experiments/results/shared-snapshot-recovery-graceful-process-20261226/).
 The earlier service-thread run remains in the
 [thread evidence bundle](../experiments/results/shared-snapshot-recovery-thread-20261226/).
