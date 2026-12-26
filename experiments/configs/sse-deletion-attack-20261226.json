@@ -1,0 +1,173 @@
+{
+  "version": 1,
+  "study": "sse-deletion-attack-20261226",
+  "preregistration": "docs/SSE_DELETION_ATTACK_PREREG_20261226.md",
+  "output_directory": "experiments/results/sse-deletion-attack-20261226",
+  "base_seed": 20261226,
+  "trials": 30,
+  "trial_seeds": [
+    20261226,
+    20261227,
+    20261228,
+    20261229,
+    20261230,
+    20261231,
+    20261232,
+    20261233,
+    20261234,
+    20261235,
+    20261236,
+    20261237,
+    20261238,
+    20261239,
+    20261240,
+    20261241,
+    20261242,
+    20261243,
+    20261244,
+    20261245,
+    20261246,
+    20261247,
+    20261248,
+    20261249,
+    20261250,
+    20261251,
+    20261252,
+    20261253,
+    20261254,
+    20261255
+  ],
+  "session_roles": [
+    "profile",
+    "target"
+  ],
+  "modes": [
+    {
+      "name": "leaky_control",
+      "phase": "control",
+      "schedule": "independent",
+      "operation_exposed": true
+    },
+    {
+      "name": "protected_independent",
+      "phase": "protected",
+      "schedule": "independent",
+      "operation_exposed": false
+    },
+    {
+      "name": "protected_fixed_lag",
+      "phase": "protected",
+      "schedule": "fixed-lag",
+      "operation_exposed": false
+    }
+  ],
+  "generator": {
+    "hash": "sha256",
+    "domain": "oblivion/sse-deletion-attack/v1",
+    "draw_format": "<domain>|<trial_seed>|<schedule>|<role>|<stream>|<k>",
+    "draw_value": "first_8_bytes_big_endian_u64",
+    "bounded_draw": "rejection_then_modulo",
+    "streams": [
+      "target-times",
+      "background-times"
+    ]
+  },
+  "workload": {
+    "clock": "virtual_ms",
+    "target_keyword": "target",
+    "background_keyword_prefix": "background-",
+    "background_keywords": 4,
+    "preload_adds": 64,
+    "preload_start_ms": 0,
+    "preload_interval_ms": 1,
+    "baseline_search_ms": 999,
+    "window_start_ms": 1000,
+    "window_length_ms": 600000,
+    "final_search_ms": 601000,
+    "window_adds": 64,
+    "window_deletes": 64,
+    "background_adds": 128,
+    "background_first_document_id": 1000,
+    "fixed_lag_ms": 30000
+  },
+  "schedule_test_vectors": {
+    "trial_seed": 1,
+    "sha256": {
+      "independent/profile": "e6058844342f183119a7ce53faa4deda2e24d7f9b06595e3e22d92cd72972222",
+      "independent/target": "47c677be84ff97d2ce18ee0fa5e291e053e261c4e732bc1433e3ced1e99d72d0",
+      "fixed-lag/profile": "21ead0fc4cf11306bfa2058b7bcd736d12aa13df7a4a376e03e58985f89be6d3",
+      "fixed-lag/target": "0c498c1356fd0da12bc286dda201f4f276438da0cb6f3f2f1e3cfa8735f4870b"
+    }
+  },
+  "observer_schema": {
+    "update": [
+      "event",
+      "seq",
+      "t_ms",
+      "address",
+      "ciphertext",
+      "version"
+    ],
+    "search": [
+      "event",
+      "seq",
+      "t_ms",
+      "tag",
+      "addresses"
+    ],
+    "leaky_control_extra_update_keys": [
+      "operation"
+    ],
+    "on_unexpected_key": "reject"
+  },
+  "classifier": {
+    "name": "categorical_naive_bayes",
+    "fit_on": "profile",
+    "smoothing": 1,
+    "class_prior": "equal",
+    "tie_prediction": "add",
+    "features": [
+      "gap_before",
+      "gap_after",
+      "lag_before",
+      "lag_after"
+    ],
+    "leaky_control_extra_features": [
+      "operation"
+    ],
+    "gap_scale": "window_count_over_search_interval",
+    "gap_bin_edges": [
+      "ln(4/3)",
+      "ln(2)",
+      "ln(4)"
+    ],
+    "lag_estimate": "most_frequent_profile_add_to_later_delete_difference",
+    "lag_estimate_tie": "smallest",
+    "lag_tolerance_ms": 0
+  },
+  "metric": {
+    "primary": "balanced_accuracy",
+    "positive_class": "delete",
+    "aggregate": "unweighted_trial_mean",
+    "chance": 0.5
+  },
+  "bootstrap": {
+    "unit": "trial",
+    "resamples": 5000,
+    "seed": 20261290,
+    "generator": "numpy.random.default_rng",
+    "interval": "percentile",
+    "quantiles": [
+      0.025,
+      0.975
+    ],
+    "quantile_method": "linear"
+  },
+  "control_gate": {
+    "mode": "leaky_control",
+    "statistic": "bootstrap_lower_bound",
+    "minimum": 0.9,
+    "on_failure": "protected_not_evaluated"
+  },
+  "overwrite": "refuse"
+}
