@@ -8,6 +8,27 @@ Audited 23 October 2026 against the complete [supplied primary roadmap](../Obliv
 
 **Decision: selected roadmap software/empirical deliverables and serial local plus hosted source gates are accepted.** PR #1 is ready for delivery; no merge is claimed. Both failed local attempts and the later hosted failure remain preserved with the scheduling diagnosis and its causal limits. This does not assert a cryptographic theorem, production certification or implementation of unselected deployment extensions.
 
+## Extension scope closure (2026-12-26)
+
+The optional extension work from the completion plan is recorded below. Each row
+cites its commits, tests or reports. Boundaries are the ones stated in each
+document. Nothing here is a runtime default change or a deployment claim.
+
+| Item | State | Evidence | Boundary |
+| --- | --- | --- | --- |
+| Differential-privacy cover (B07, plan C1-C4) | Complete as an optional library and a controlled study | Design `ec7d1f99f`; exact accounting and sampler `02b8c0089`; noised batcher `277d096b5`; study `7601ff9a3`, [report](docs/DP_COVER_EVALUATION_20261226.md) | Not the runtime default. Trusted noiser required; composition over k epochs assumed, not enforced |
+| Recursive position-map ORAM (O11, plan R1-R3) | Complete as a library | Authenticated tree `4476cd417`; oracle, measurements and doc `309d741bb`, [report](docs/RECURSIVE_ORAM_20261226.md) | Not used by the runtime or checkpoint recovery. Stash bound enforced, not proven |
+| Registry inclusion proofs (P06, plan I1) | Complete as a library | `3a53fe3e4`; 18 tests in `crates/oblivion-registry/tests/inclusion.rs`; [REGISTRY.md](docs/REGISTRY.md) | Runtime uses the full catalog. Proofs reveal position and length |
+| Prewarmed instance pool (A06, plan K1) | Complete as an opt-in option, default 0 | `bdba5f597`; 8 tests in `crates/oblivion-exec/tests/ready.rs`; [measurement](docs/EXEC_READY_POOL_20261226.md) | Refill fits the padded interval; no guest-window gain measured on this workload |
+| Two-server DPF PIR (P07, plan F1) | Decision only | `cbf581fe1`, [decision](docs/DPF_PIR_DECISION.md) | Not implemented. Waits for owner acceptance of MPL-2.0 for `prio`; non-collusion assumption applies |
+| Azure Functions 2019 trace (A07, plan A1-A2) | Converter and one window run | `67808e6b3`, `3b869b7f3`, [run record](docs/AUTOSCALER_AZURE_20261226.md) | Hypothetical prices, assumed arrival times inside each minute. Window overloads the simulator, so no policy comparison |
+| Earlier plan steps closed in this series | Complete | P1 `8407f5072`, P2 `1e8463845`, P4 `22fe0700e`, W1-W3 `f38683642`, `8992c266b`, `417c31b78`, S1-S4 `f54bf84c5` to `b2b15b4c2`, O1-O3 `331da6f01` to `b78a61795`, M1 `2ea7f479d` | As recorded in each report |
+| Final validation at `cbf581fe1` | Passed | [IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md), section 2026-12-26 extension closure | Validates committed source only; documentation commits are outside the source digest |
+
+Deployment-dependent items (class c in [NEXT_STEPS.md](docs/NEXT_STEPS.md)) remain
+open with their missing resources. Two owner decisions remain: accept or reject
+the MPL-2.0 licence of `prio`, and whether to redesign the Azure window.
+
 ## User MVP and continuation artifacts
 
 | Required artifact/behavior | Evidence and accepted boundary |

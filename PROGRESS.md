@@ -233,9 +233,13 @@ externally visible request/response boundary under a frozen protocol.
    with A passing and B below the preregistered mean-AUC threshold; C–G were
    correctly withheld. See the control-only report. This result does not
    generalize to packet-capture or remote-network timing.
-3. Continue the remaining work in [docs/NEXT_STEPS.md](docs/NEXT_STEPS.md),
-   preserving the threat model and reporting data- or hardware-dependent
-   extensions as unimplemented where appropriate.
+3. The optional extension scope from the 2026-12-26 completion plan is closed
+   (see [COMPLETION_AUDIT.md](docs/COMPLETION_AUDIT.md) and
+   [REPORTS.md](REPORTS.md)). Two items remain open for the owner. The first is
+   the DPF PIR implementation, which waits for acceptance of the MPL-2.0 licence
+   of `prio`. The second is whether the Azure window should be redesigned, since
+   the chosen window overloads the simulator. Deployment-dependent items stay open
+   in [docs/NEXT_STEPS.md](docs/NEXT_STEPS.md), preserving the threat model.
 
 Known boundaries remain: no hardware TEE or attestation; no proof that PIR
 servers do not collude; a single trusted witness can be rolled back and sees

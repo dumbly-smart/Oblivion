@@ -142,3 +142,29 @@ The command is for a fresh repeat and must not overwrite the retained
 methods are in the [2026-10-30 preregistration](docs/ORAM_RANK64_MARKOV_REPLICATION_PREREG_20261030.md).
 The raw report and independent verification are the sources for the displayed
 result.
+
+## Extension reports (2026-12-26)
+
+These reports close the optional extension scope of the completion plan. Each
+one is a library, a controlled study or a decision. None changes the runtime
+defaults, and deployment items stay open in [NEXT_STEPS.md](docs/NEXT_STEPS.md).
+
+- **Differential-privacy cover traffic (library):** [design and exact accounting](docs/DP_COVER_DESIGN.md)
+  and [controlled evaluation](docs/DP_COVER_EVALUATION_20261226.md). The
+  evaluation reports released-count accuracy against the exact optimum, with
+  bootstrap intervals and the cost per epoch. The trusted noiser is assumed.
+- **Recursive position-map ORAM (library):** [design](docs/RECURSIVE_ORAM_DESIGN.md)
+  and [measurements](docs/RECURSIVE_ORAM_20261226.md). Trusted bytes, bytes per
+  access and latency compared with `PathOram` at three sizes. The bandwidth
+  increase at N = 2^18 is 2.6 times.
+- **Registry inclusion proofs (library):** [registry documentation](docs/REGISTRY.md),
+  tests in `crates/oblivion-registry/tests/inclusion.rs`.
+- **Opt-in ready instances (executor):** [measurement](docs/EXEC_READY_POOL_20261226.md)
+  and raw output in `experiments/results/ready-pool-20261226/`. Refill fits the
+  padded interval; no guest-window gain was measured on this workload.
+- **Azure Functions 2019 window (simulator):** [run record](docs/AUTOSCALER_AZURE_20261226.md).
+  The chosen five-minute window offers about 29 times the configured capacity,
+  so the run does not compare policies.
+- **Two-server DPF PIR (decision):** [decision note](docs/DPF_PIR_DECISION.md).
+  Implementation has not started and needs the owner to accept the MPL-2.0
+  licence of `prio`.

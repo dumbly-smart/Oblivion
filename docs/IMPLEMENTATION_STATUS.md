@@ -2301,3 +2301,55 @@ examples; the GPL-free reference workspace fmt, Clippy, tests and release build
 million-operation ORAM oracle (`--ignored --exact`). The source digest was the
 same before and after the run. The validator's records are in the local
 `target/validation-20261226-baseline` directory, which is not committed.
+
+## 2026-12-26 extension closure validation at source cbf581fe1
+
+Validator: `.venv/bin/python scripts/validate.py target/validation-20261226-final`
+exited 0. The source digest was `dfa868a2e8cc466868eb0d43e8a2e75c1376a8bcf19a988bdc9a6b9ba61f6648`
+before and after the run, so the source did not change during validation. The
+validator output directory is local (under `target/`) and is not committed. The
+digest covers source, guest WAT, manifests, lock files, CI files and experiment
+configs; documentation commits after `cbf581fe1` are outside it.
+
+| Command (from the validator's `commands.json`) | Exit | Result |
+| --- | ---: | --- |
+| `cargo fmt --all --check` | 0 | clean |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | 0 | clean |
+| `cargo test --locked --workspace -- --test-threads=1` | 0 | 288 passed, 0 failed, 2 ignored (long tiers) |
+| `cargo build --locked --release --workspace --bins --examples` | 0 | built |
+| reference workspace fmt, clippy, test, release build | 0, 0, 0, 0 | 1 reference test passed |
+| `python -m unittest discover -s research/tests` | 0 | 362 tests, OK |
+| `cargo test --locked --release -p oblivion-store million_operation_oracle -- --ignored --exact` | 0 | 1 passed, 41.6 s |
+
+The CI commit-window failpoint commands, run locally at `cbf581fe1`:
+
+| Command | Exit | Result |
+| --- | ---: | --- |
+| `cargo test --locked -p oblivion-server --features test-failpoints --test commit_window -- --test-threads=1` | 0 | 1 passed |
+| `cargo test --locked -p oblivion-server --features test-failpoints --test pipeline remote_durable_worker_replays_and_restores_state_across_witness_restart -- --exact --test-threads=1` | 0 | 1 passed |
+| `cargo test --locked -p oblivion-anchor --features test-failpoints -- --test-threads=1` | 0 | 74 passed |
+| `cargo clippy --locked -p oblivion-server --all-targets --features test-failpoints -- -D warnings` | 0 | clean |
+| `cargo clippy --locked -p oblivion-anchor --all-targets --features test-failpoints -- -D warnings` | 0 | clean |
+
+Hosted CI for the source commit `cbf581fe1` (`Rust quality gates`, push run
+`51979703529`) finished with success in 6m54s. The hosted run is observed, not
+rerun.
+
+Additional focused runs at the same source: the 100,000-operation recursive ORAM
+oracle (`cargo test --locked --release -p oblivion-store --test recursive -- --ignored --exact oracle_one_hundred_thousand_operations_release_tier --test-threads=1`)
+passed in 5.09 s. The serial workspace suite passed at each gate run: 259 tests
+for the recursive ORAM commits (content of `309d741bb`), 288 tests for the
+ready-instance commit (content of `bdba5f597`) and 288 tests in the validator run
+at `cbf581fe1`. The registry inclusion commit `3a53fe3e4` was gated with its own
+crate's tests (18 inclusion, 7 existing) and clippy; the full workspace gate was
+run at the later commits.
+
+Scope of this record. The Z1 validation covers the committed source only.
+Items that remain open are listed in [NEXT_STEPS.md](NEXT_STEPS.md): the DPF
+implementation (no dependency has been added, pending the owner's acceptance of
+MPL-2.0 for `prio`), the class (c) deployment items, and the owner decision on
+whether to redesign the Azure window.
+
+No real-deadline test failure was observed in the runs recorded here. Earlier
+intermittent failures recorded in the C4 commit messages (`2fcb2353b`, `7601ff9a3`)
+were not reproduced in the later serial runs. They are not claimed as root-caused.

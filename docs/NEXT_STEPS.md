@@ -8,28 +8,31 @@ until the named resource exists; class (d) items are not planned.
 
 ### (a) Feasible locally
 
+Status as of 2026-12-26. Every item has a commit, test or report. Items marked
+library or opt-in are not used by the runtime.
+
 | Item | Status | Steps |
 | --- | --- | --- |
-| Full validator at current head | Done at `40169a8f1` ([record](IMPLEMENTATION_STATUS.md)) | P1 |
-| Stale status documents | Reconciled in the P2 commit | P2 |
-| SSE demo correctness test default deadline | Open | P4 |
-| Witness killed around SQLite COMMIT | Open | W1-W3 |
-| SSE deletions | Open | S1-S3 |
-| DP cover traffic (Variant B) | Open | C1-C3 |
-| Recursive position map | Optional | R1-R3 |
-| Partial-catalog inclusion proofs | Optional | I1 |
-| Prewarmed instance pool | Optional | K1 |
-| Two-server DPF PIR | Stretch; decision only | F1 |
+| Full validator at current head | Recorded at `40169a8f1` ([record](IMPLEMENTATION_STATUS.md)); final run at the Z1 commit is recorded in [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) | P1, Z1 |
+| Stale status documents | Done in `1e8463845` | P2 |
+| SSE demo correctness test default deadline | Done in `22fe0700e` | P4 |
+| Witness killed around SQLite COMMIT | Done: opt-in failpoints `f38683642`, receipt check after a witness kill `8992c266b`, CI job `417c31b78` | W1-W3 |
+| SSE deletions | Done: specification `f54bf84c5`, client-filtered operations `b194fa545`, oracle `6ab568db4` and `40ffbc8eb` | S1-S3 |
+| DP cover traffic (Variant B) | Done as an optional library mechanism, not the runtime default: design `ec7d1f99f`, exact accounting and sampler `02b8c0089`, noised batcher `277d096b5` | C1-C3 |
+| Recursive position map | Done as a library, not used by the runtime or checkpoint recovery: authenticated tree `4476cd417`, measurements and oracle `309d741bb`, [RECURSIVE_ORAM_20261226.md](RECURSIVE_ORAM_20261226.md) | R1-R3 |
+| Partial-catalog inclusion proofs | Done as a library, not used by the runtime: `3a53fe3e4`, [REGISTRY.md](REGISTRY.md), tests in `crates/oblivion-registry/tests/inclusion.rs` | I1 |
+| Prewarmed instance pool | Done as an opt-in option, default 0. Refill fits the padded interval; no guest-window gain was measured: `bdba5f597`, [EXEC_READY_POOL_20261226.md](EXEC_READY_POOL_20261226.md) | K1 |
+| Two-server DPF PIR | Decision committed in `cbf581fe1` ([DPF_PIR_DECISION.md](DPF_PIR_DECISION.md)). Implementation is **not started**: it needs the project owner to accept the MPL-2.0 licence of `prio` first | F1 |
 
 ### (b) Local experiment
 
 | Item | Status | Steps |
 | --- | --- | --- |
-| ORAM operation-type inference | Open; no leaky control existed | O1-O3 |
-| Mutual-information estimate | Open | M1 |
-| Azure function trace through the simulator | Open | A1-A2 |
-| SSE deletion inference | Depends on S | S4 |
-| DP cover load inference and cost | Depends on C | C4 |
+| ORAM operation-type inference | Done: operation-revealing control `331da6f01`, preregistration `657249f7b`, collector and report `bf743bd24` and `b78a61795` | O1-O3 |
+| Mutual-information estimate | Done: `2ea7f479d` (controls, identity 1 bit, independent about 0) | M1 |
+| Azure function trace through the simulator | Done: converter `67808e6b3`; one five-minute window run `3b869b7f3`, which overloads the configured capacity, so the run does not compare policies. See [AUTOSCALER_AZURE_20261226.md](AUTOSCALER_AZURE_20261226.md) | A1-A2 |
+| SSE deletion inference | Done: `bd5f73016`, [report](IMPLEMENTATION_STATUS.md) at `b2b15b4c2` | S4 |
+| DP cover load inference and cost | Done: preregistration `a3c016175`, collector and analyzer `2fcb2353b`, report `7601ff9a3` ([DP_COVER_EVALUATION_20261226.md](DP_COVER_EVALUATION_20261226.md)) | C4 |
 
 ### (c) Deployment-dependent (remains open)
 
