@@ -142,3 +142,67 @@ fn old_search_capability_does_not_evaluate_a_later_deletion() {
         vec![1]
     );
 }
+
+/// Seeded mixed add, delete and search operations checked against a plain
+/// model. Release builds run 100,000 operations; debug builds run 10,000 to
+/// keep the common gate fast.
+#[test]
+fn seeded_mixed_operations_match_a_plain_model() {
+    use rand::{Rng, SeedableRng};
+    use rand_chacha::ChaCha20Rng;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    const KEYWORDS: usize = 64;
+    let operations: usize = if cfg!(debug_assertions) { 10_000 } else { 100_000 };
+    let limits = Limits {
+        postings: 100_000,
+        keywords: 10_000,
+        keyword_bytes: 4096,
+        epochs_per_keyword: 16,
+    };
+    let mut client = DeletableClient::new(limits).unwrap();
+    let mut server = Server::new(client.index_id(), limits).unwrap();
+    let mut model: BTreeMap<Vec<u8>, BTreeSet<u64>> = BTreeMap::new();
+    let mut rng = ChaCha20Rng::from_seed([0x5e; 32]);
+    let mut updates = 0usize;
+    let mut searches = 0usize;
+
+    for step in 0..operations {
+        let keyword = format!("kw-{:02}", rng.gen_range(0..KEYWORDS)).into_bytes();
+        let id = if rng.gen_bool(0.05) {
+            MAX_DOCUMENT_ID - rng.gen_range(0..32)
+        } else {
+            rng.gen_range(0..4096)
+        };
+        let choice = rng.gen_range(0..100);
+        if choice < 55 && updates < limits.postings {
+            add(&mut client, &mut server, &keyword, id);
+            model.entry(keyword.clone()).or_default().insert(id);
+            updates += 1;
+        } else if choice < 95 && updates < limits.postings {
+            delete(&mut client, &mut server, &keyword, id);
+            if let Some(set) = model.get_mut(&keyword) {
+                set.remove(&id);
+            }
+            updates += 1;
+        } else {
+            let expected: Vec<u64> = model
+                .get(&keyword)
+                .map(|set| set.iter().copied().collect())
+                .unwrap_or_default();
+            let got = search(&client, &server, &keyword);
+            assert_eq!(got, expected, "mismatch at step {step}");
+            searches += 1;
+        }
+    }
+    // Final check over every keyword.
+    for index in 0..KEYWORDS {
+        let keyword = format!("kw-{index:02}").into_bytes();
+        let expected: Vec<u64> = model
+            .get(&keyword)
+            .map(|set| set.iter().copied().collect())
+            .unwrap_or_default();
+        assert_eq!(search(&client, &server, &keyword), expected);
+    }
+    assert!(updates > 0 && searches > 0);
+}
