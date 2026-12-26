@@ -1,5 +1,72 @@
 # Optional research and deployment work
 
+## Feasibility classification (2026-12-26)
+
+Every open item has exactly one class. Class (a) and (b) items are being
+implemented in the order of the completion plan; class (c) items stay open
+until the named resource exists; class (d) items are not planned.
+
+### (a) Feasible locally
+
+| Item | Status | Steps |
+| --- | --- | --- |
+| Full validator at current head | Done at `40169a8f1` ([record](IMPLEMENTATION_STATUS.md)) | P1 |
+| Stale status documents | Reconciled in the P2 commit | P2 |
+| SSE demo correctness test default deadline | Open | P4 |
+| Witness killed around SQLite COMMIT | Open | W1-W3 |
+| SSE deletions | Open | S1-S3 |
+| DP cover traffic (Variant B) | Open | C1-C3 |
+| Recursive position map | Optional | R1-R3 |
+| Partial-catalog inclusion proofs | Optional | I1 |
+| Prewarmed instance pool | Optional | K1 |
+| Two-server DPF PIR | Stretch; decision only | F1 |
+
+### (b) Local experiment
+
+| Item | Status | Steps |
+| --- | --- | --- |
+| ORAM operation-type inference | Open; no leaky control existed | O1-O3 |
+| Mutual-information estimate | Open | M1 |
+| Azure function trace through the simulator | Open | A1-A2 |
+| SSE deletion inference | Depends on S | S4 |
+| DP cover load inference and cost | Depends on C | C4 |
+
+### (c) Deployment-dependent (remains open)
+
+| Item | Missing resource |
+| --- | --- |
+| TEE confidentiality, attestation, hardware side channels | SGX, SEV-SNP or TDX machine |
+| Hardware rollback resistance for the witness | TPM or HSM on an independent witness host |
+| NFS, SMB and FUSE snapshot semantics | A real remote mount |
+| Multi-host recovery, partitions, UID mapping | A second host |
+| Power-loss durability | Power-fail rig or controllable block device |
+| Witness replication and availability | Independent hosts and operators |
+| PIR non-collusion in practice | Two independent operators |
+| Quiet-host and remote-network timing | Dedicated host and remote host |
+| Worker-pool capacity, cold starts, provider bill | Cloud account and budget |
+| Human query arrivals and real presence traces | Consented, licensed dataset |
+| Cryptographic and sampler review | Independent reviewers |
+| Publisher key custody, identity issuance, rotation | Organisation, CA or HSM |
+| YPIR baseline | AVX-512 CPU |
+
+### (d) Non-goals, with reasons
+
+| Item | Reason |
+| --- | --- |
+| Janus or puncturable-encryption deletion | The roadmap says to cut it |
+| Native Circuit ORAM | The roadmap uses a reference; already benchmarked |
+| Native SimplePIR/LWE runtime | Custom LWE would be unreviewed cryptography |
+| Kubernetes or Knative deployment | The roadmap says not to build it |
+| Constant-time WASM; cache or billing confidentiality | No mechanism here supports the claim |
+| Controller that hides its own memory accesses | The executor is trusted under Model A |
+| Re-running the socket or invocation studies with a weaker gate | The preregistered control failed |
+| More near-identical ORAM timing replications | No new hypothesis; adds multiplicity |
+| Exactly-once arbitrary external effects | Needs cooperation from external systems |
+| Availability before authentication (TCP/TLS floods) | Outside the threat model |
+
+The full dependency-ordered plan is kept with the research notes for this
+continuation; the steps above are the authoritative identifiers.
+
 ## Current continuation (updated 2026-12-26)
 
 The shared snapshot backend for remote invocation workers is implemented in

@@ -206,3 +206,24 @@ The implementation and selected empirical-artifact rows now have bounded evidenc
 Possible weak ORAM timing inference, complete semantic-beacon presence recovery, burst/overload SLO failures, increased matrix-PIR response traffic and historical instrumentation/control failures remain visible outcomes. An investigation can be complete while a desirable privacy/performance target is unmet. See `COMPLETION_AUDIT.md` for the primary numbered roadmap crosswalk and explicit human-context versus selected-software boundaries.
 
 Hardware TEE/attestation, formal DP, recursive maps, a native Circuit replacement, DPF/native single-server runtime selection, rollback-resistant/backward-private SSE, real cloud provisioning and durable application side effects are unselected extensions or deployment obligations. Genuine Circuit reference and square-root PIR are implemented and must not still be listed as absent optional work. No external-anchor or public-demo known-schedule limitation is silently converted into a completed confidentiality claim.
+
+## Open-row classification (2026-12-26)
+
+Each row that is not complete maps to one class in
+[NEXT_STEPS.md](NEXT_STEPS.md#feasibility-classification-2026-12-26). Class (a)
+is feasible locally, (b) is a local experiment, (c) needs a resource that is
+not present here and names it, and (d) is a non-goal with a reason. No row
+changes status by this classification.
+
+| Row | Class | Note |
+| --- | --- | --- |
+| O11 | a, c | Recursive map (a, plan R1-R3); multi-host shared-writer state (c) |
+| P06 | a, c | Inclusion proofs (a, I1); rollback-resistant anchor and key custody (c) |
+| P07 | a, c | DPF decision only (a, F1); YPIR CPU and non-collusion in practice (c) |
+| B07 | a, b, c | DP cover (a, C1-C3), load-inference study (b, C4), reviewer (c) |
+| A06 | a, c | Ready-instance pool (a, K1); cloud capacity and cold start (c) |
+| A07 | b, c | Azure trace scenario (b, A1-A2); real presence traces (c) |
+| A08 | a | Covered by the bounded-DP cover mechanism when it lands (C1-C3) |
+| S10 | a, b | Deletion construction and oracle (a, S1-S3); inference study (b, S4) |
+| H12 | b | Permutation-corrected information estimate (M1) |
+| O08 | b | Operation-type inference study (O1-O3) |
