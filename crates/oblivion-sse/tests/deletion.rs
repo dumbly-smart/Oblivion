@@ -153,7 +153,11 @@ fn seeded_mixed_operations_match_a_plain_model() {
     use std::collections::{BTreeMap, BTreeSet};
 
     const KEYWORDS: usize = 64;
-    let operations: usize = if cfg!(debug_assertions) { 10_000 } else { 100_000 };
+    let operations: usize = if cfg!(debug_assertions) {
+        10_000
+    } else {
+        100_000
+    };
     let limits = Limits {
         postings: 100_000,
         keywords: 10_000,
