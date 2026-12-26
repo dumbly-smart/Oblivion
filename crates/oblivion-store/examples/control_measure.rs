@@ -1,4 +1,4 @@
-//! Fresh plaintext and encrypt-only direct-address controls for ORAM timing studies.
+//! Fresh plaintext, encrypt-only and operation-revealing direct-address controls for ORAM timing studies.
 #[path = "support/isolated.rs"]
 mod isolated;
 
@@ -51,6 +51,8 @@ struct DirectStore {
     nonce_counter: u64,
     block_bytes: usize,
     bucket_bytes: usize,
+    /// When set, reads skip the write-back. This is the operation-revealing control.
+    leaky_reads: bool,
 }
 
 impl DirectStore {
@@ -60,6 +62,7 @@ impl DirectStore {
         bucket_bytes: usize,
         block_bytes: usize,
         encrypt: bool,
+        leaky_reads: bool,
         service_cpu_affinity: Option<usize>,
     ) -> Result<Self, Box<dyn Error>> {
         let backend =
@@ -80,6 +83,7 @@ impl DirectStore {
             nonce_counter: 0,
             block_bytes,
             bucket_bytes,
+            leaky_reads,
         })
     }
 
@@ -170,6 +174,8 @@ impl DirectStore {
         if is_write {
             self.write(address, value)?;
             Ok(None)
+        } else if self.leaky_reads {
+            Ok(Some(previous))
         } else {
             self.write(address, &previous)?;
             Ok(Some(previous))
@@ -212,9 +218,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         )?;
         return Ok(());
     }
-    if args.len() != 4 || !["plaintext", "encrypt_only"].contains(&args[1].as_str()) {
+    if args.len() != 4
+        || !["plaintext", "encrypt_only", "leaky_operation"].contains(&args[1].as_str())
+    {
         return Err(
-            "usage: oram-control plaintext|encrypt_only CONFIG.json NEW_OUTPUT_DIRECTORY".into(),
+            "usage: oram-control plaintext|encrypt_only|leaky_operation CONFIG.json NEW_OUTPUT_DIRECTORY".into(),
         );
     }
     let mode = args[1].as_str();
@@ -275,7 +283,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             config.blocks,
             geometry.bucket_bytes(),
             config.block_bytes,
-            mode == "encrypt_only",
+            mode == "encrypt_only" || mode == "leaky_operation",
+            mode == "leaky_operation",
             config.service_cpu_affinity,
         )?;
         store.backend.set_recording(false);
@@ -378,7 +387,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             )?;
             writeln!(private)?;
             let events = store.backend.take_events();
-            if events.len() != 2 {
+            // Existing modes always emit read plus write-back. The leaky control
+            // skips the write-back on reads, so reads emit one event.
+            let expected_events = if store.leaky_reads && !is_write { 1 } else { 2 };
+            if events.len() != expected_events {
                 return Err("direct control access shape changed".into());
             }
             for event in events {
