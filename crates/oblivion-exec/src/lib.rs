@@ -17,7 +17,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-use wasmtime::{Engine, Linker, Module, Store, Trap};
+use wasmtime::{Engine, Instance, Linker, Module, Store, Trap};
 use zeroize::Zeroizing;
 
 /// Public class parameters. Validated by Executor::new before allocation.
@@ -100,12 +100,41 @@ pub struct Execution {
     pub deadline_missed: bool,
 }
 
+/// Largest opt-in pool of pre-instantiated instances per module.
+pub const MAX_READY_INSTANCES: usize = 16;
+
+/// A store and instance prepared before a request. Each one serves a single call.
+struct Ready {
+    store: Store<Host>,
+    instance: Instance,
+}
+
+/// Placeholder storage for pre-instantiated stores. Guest host calls fail until a real
+/// storage is installed at use time.
+struct Unbound;
+impl BlockStorage for Unbound {
+    fn block_bytes(&self) -> usize {
+        0
+    }
+    fn blocks(&self) -> usize {
+        0
+    }
+    fn read(&mut self, _address: usize) -> wasmtime::Result<Vec<u8>> {
+        wasmtime::bail!("storage not bound")
+    }
+    fn write(&mut self, _address: usize, _data: &[u8]) -> wasmtime::Result<()> {
+        wasmtime::bail!("storage not bound")
+    }
+}
+
 pub struct Executor {
     class: Class,
     engine: Engine,
     modules: BTreeMap<u32, Module>,
     stop: Arc<AtomicBool>,
     ticker: Option<JoinHandle<()>>,
+    ready_per_module: usize,
+    ready: BTreeMap<u32, Vec<Ready>>,
 }
 impl Executor {
     pub fn new(class: Class) -> wasmtime::Result<Self> {
@@ -134,6 +163,8 @@ impl Executor {
             modules: BTreeMap::new(),
             stop,
             ticker: Some(ticker),
+            ready_per_module: 0,
+            ready: BTreeMap::new(),
         })
     }
     /// Bounded trusted deployment step; never compile on the invocation path.
@@ -145,8 +176,37 @@ impl Executor {
             wasmtime::bail!("module size, identity or count rejected");
         }
         let module = Module::new(&self.engine, source)?;
+        let pool = (0..self.ready_per_module)
+            .map(|_| self.make_ready(&module))
+            .collect::<wasmtime::Result<Vec<_>>>()?;
         self.modules.insert(id, module);
+        self.ready.insert(id, pool);
         Ok(Sha256::digest(source).into())
+    }
+
+    /// Opt-in pool: keeps `count` pre-instantiated single-use instances per registered
+    /// module, so instantiation happens before a request and outside its guest window.
+    /// The default is 0, which keeps per-call instantiation. On error the previous
+    /// setting is kept.
+    pub fn set_ready_instances(&mut self, count: usize) -> wasmtime::Result<()> {
+        if count > MAX_READY_INSTANCES {
+            wasmtime::bail!("ready instance count out of range");
+        }
+        let mut pools = BTreeMap::new();
+        for (id, module) in &self.modules {
+            let pool = (0..count)
+                .map(|_| self.make_ready(module))
+                .collect::<wasmtime::Result<Vec<_>>>()?;
+            pools.insert(*id, pool);
+        }
+        self.ready_per_module = count;
+        self.ready = pools;
+        Ok(())
+    }
+
+    /// Number of pre-instantiated instances currently available for a module.
+    pub fn ready_instances(&self, id: u32) -> usize {
+        self.ready.get(&id).map_or(0, Vec::len)
     }
     pub fn class(&self) -> &Class {
         &self.class
@@ -254,14 +314,22 @@ impl Executor {
             } else if Instant::now() >= commit_at {
                 Status::Timeout
             } else {
-                self.run(
-                    &self.modules[&id],
-                    input,
-                    staged.clone(),
-                    commit_at,
-                    &mut body,
-                )
-                .0
+                match self.ready.get_mut(&id).and_then(Vec::pop) {
+                    Some(ready) => {
+                        self.run_ready(ready, input, staged.clone(), commit_at, &mut body)
+                            .0
+                    }
+                    None => {
+                        self.run(
+                            &self.modules[&id],
+                            input,
+                            staged.clone(),
+                            commit_at,
+                            &mut body,
+                        )
+                        .0
+                    }
+                }
             };
             // Guest-dependent time does not determine the physical write phase.
             if let Some(remaining) = commit_at.checked_duration_since(Instant::now()) {
@@ -292,6 +360,8 @@ impl Executor {
         if status != Status::Success {
             body.fill(0);
         }
+        // Refill is charged to the padded interval, after the work time is fixed.
+        self.refill(id);
         if publish_padding && let Some(remaining) = deadline.checked_duration_since(Instant::now())
         {
             thread::sleep(remaining);
@@ -357,6 +427,7 @@ impl Executor {
         }
     }
 
+    /// Per-call path: a fresh store and instance for one request.
     fn run(
         &self,
         module: &Module,
@@ -365,7 +436,80 @@ impl Executor {
         deadline: Instant,
         body: &mut [u8],
     ) -> (Status, usize) {
-        let host = Host {
+        let mut store = Store::new(&self.engine, self.host(storage, deadline));
+        store.limiter(|h| &mut h.limits);
+        if store.set_fuel(self.class.fuel).is_err() {
+            return (Status::Resource, 0);
+        }
+        self.arm(&mut store, deadline);
+        let result = (|| -> wasmtime::Result<usize> {
+            let mut linker = Linker::new(&self.engine);
+            host::link(&mut linker)?;
+            let instance = linker.instantiate(&mut store, module)?;
+            self.invoke_instance(&mut store, &instance, input, body)
+        })();
+        self.finish(&store, result, deadline)
+    }
+
+    /// Pooled path. The store and instance were prepared before the request. This is
+    /// their only use, and they are dropped when the call ends.
+    fn run_ready(
+        &self,
+        mut ready: Ready,
+        input: &[u8],
+        storage: Arc<Mutex<dyn BlockStorage>>,
+        deadline: Instant,
+        body: &mut [u8],
+    ) -> (Status, usize) {
+        *ready.store.data_mut() = self.host(storage, deadline);
+        if ready.store.set_fuel(self.class.fuel).is_err() {
+            return (Status::Resource, 0);
+        }
+        self.arm(&mut ready.store, deadline);
+        let result = self.invoke_instance(&mut ready.store, &ready.instance, input, body);
+        self.finish(&ready.store, result, deadline)
+    }
+
+    /// Pre-instantiates one store and instance. Fuel bounds any start function. A
+    /// failure here leaves the module to the per-call path.
+    fn make_ready(&self, module: &Module) -> wasmtime::Result<Ready> {
+        let placeholder: Arc<Mutex<dyn BlockStorage>> = Arc::new(Mutex::new(Unbound));
+        let mut store = Store::new(&self.engine, self.host(placeholder, Instant::now()));
+        store.limiter(|h| &mut h.limits);
+        store.set_fuel(self.class.fuel)?;
+        // The real deadline is armed at use. This far-future value avoids an epoch trap here.
+        store.set_epoch_deadline(u64::MAX / 2);
+        store.epoch_deadline_trap();
+        let mut linker = Linker::new(&self.engine);
+        host::link(&mut linker)?;
+        let instance = linker.instantiate(&mut store, module)?;
+        Ok(Ready { store, instance })
+    }
+
+    /// Tops the pool of `id` back up to the configured count. Stops silently on error;
+    /// the next call then uses the per-call path.
+    fn refill(&mut self, id: u32) {
+        if self.ready_per_module == 0 {
+            return;
+        }
+        let Some(module) = self.modules.get(&id) else {
+            return;
+        };
+        let missing = self
+            .ready_per_module
+            .saturating_sub(self.ready_instances(id));
+        let mut fresh = Vec::with_capacity(missing);
+        for _ in 0..missing {
+            match self.make_ready(module) {
+                Ok(ready) => fresh.push(ready),
+                Err(_) => break,
+            }
+        }
+        self.ready.entry(id).or_default().extend(fresh);
+    }
+
+    fn host(&self, storage: Arc<Mutex<dyn BlockStorage>>, deadline: Instant) -> Host {
+        Host {
             limits: Limits {
                 memory_bytes: self.class.memory_bytes,
                 denied: false,
@@ -375,12 +519,10 @@ impl Executor {
             host_fuel: self.class.host_call_fuel,
             deadline,
             failure: None,
-        };
-        let mut store = Store::new(&self.engine, host);
-        store.limiter(|h| &mut h.limits);
-        if store.set_fuel(self.class.fuel).is_err() {
-            return (Status::Resource, 0);
         }
+    }
+
+    fn arm(&self, store: &mut Store<Host>, deadline: Instant) {
         let remaining = deadline.saturating_duration_since(Instant::now());
         store.set_epoch_deadline(
             u64::try_from(remaining.as_millis())
@@ -388,35 +530,46 @@ impl Executor {
                 .saturating_add(1),
         );
         store.epoch_deadline_trap();
-        let result = (|| -> wasmtime::Result<usize> {
-            let mut linker = Linker::new(&self.engine);
-            host::link(&mut linker)?;
-            let instance = linker.instantiate(&mut store, module)?;
-            let memory = instance
-                .get_memory(&mut store, "memory")
-                .ok_or_else(|| wasmtime::Error::msg("missing memory"))?;
-            // Clear I/O regions before invocation, including any guest data segments.
-            memory
-                .write(&mut store, 0, input)
-                .map_err(wasmtime::Error::new)?;
-            memory
-                .write(&mut store, 32768, &vec![0; body.len()])
-                .map_err(wasmtime::Error::new)?;
-            let invoke =
-                instance.get_typed_func::<(i32, i32, i32, i32), i32>(&mut store, "invoke")?;
-            let size = invoke.call(
-                &mut store,
-                (0, input.len() as i32, 32768, body.len() as i32),
-            )?;
-            if size < 0 || size as usize > body.len() {
-                wasmtime::bail!("invalid guest output length");
-            }
-            // Only declared bytes are copied; the rest remain zero-padded.
-            memory
-                .read(&store, 32768, &mut body[..size as usize])
-                .map_err(wasmtime::Error::new)?;
-            Ok(size as usize)
-        })();
+    }
+
+    fn invoke_instance(
+        &self,
+        store: &mut Store<Host>,
+        instance: &Instance,
+        input: &[u8],
+        body: &mut [u8],
+    ) -> wasmtime::Result<usize> {
+        let memory = instance
+            .get_memory(&mut *store, "memory")
+            .ok_or_else(|| wasmtime::Error::msg("missing memory"))?;
+        // Clear I/O regions before invocation, including any guest data segments.
+        memory
+            .write(&mut *store, 0, input)
+            .map_err(wasmtime::Error::new)?;
+        memory
+            .write(&mut *store, 32768, &vec![0; body.len()])
+            .map_err(wasmtime::Error::new)?;
+        let invoke = instance.get_typed_func::<(i32, i32, i32, i32), i32>(&mut *store, "invoke")?;
+        let size = invoke.call(
+            &mut *store,
+            (0, input.len() as i32, 32768, body.len() as i32),
+        )?;
+        if size < 0 || size as usize > body.len() {
+            wasmtime::bail!("invalid guest output length");
+        }
+        // Only declared bytes are copied; the rest remain zero-padded.
+        memory
+            .read(&*store, 32768, &mut body[..size as usize])
+            .map_err(wasmtime::Error::new)?;
+        Ok(size as usize)
+    }
+
+    fn finish(
+        &self,
+        store: &Store<Host>,
+        result: wasmtime::Result<usize>,
+        deadline: Instant,
+    ) -> (Status, usize) {
         if let Some(failure) = store.data().failure {
             return (failure, 0);
         }

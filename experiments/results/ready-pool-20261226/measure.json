@@ -1,0 +1,137 @@
+{
+  "deadline_ms": 100,
+  "loadavg_at_start": "5.65 2.62 1.88 2/1382 346418",
+  "modules": [
+    {
+      "id": 0,
+      "name": "echo"
+    },
+    {
+      "id": 1,
+      "name": "sum"
+    },
+    {
+      "id": 2,
+      "name": "fibonacci"
+    }
+  ],
+  "results": [
+    {
+      "calls": 450,
+      "padding_excess_ms": {
+        "max": 2.619936,
+        "n": 450,
+        "p50": 0.145528,
+        "p99": 0.310585
+      },
+      "ready_after_calls": [
+        0,
+        0,
+        0
+      ],
+      "ready_per_module": 0,
+      "rss_after_setup_kib": 12016,
+      "rss_before_kib": 12016,
+      "rss_delta_kib": 0,
+      "setup_ms": 0.0014320000000000001,
+      "setup_ms_per_instance": 0.0,
+      "statuses": {
+        "Success": 450
+      },
+      "work_ms": {
+        "max": 67.949767,
+        "n": 450,
+        "p50": 65.53468,
+        "p99": 66.60939
+      }
+    },
+    {
+      "calls": 450,
+      "padding_excess_ms": {
+        "max": 2.369022,
+        "n": 450,
+        "p50": 0.14256,
+        "p99": 1.276473
+      },
+      "ready_after_calls": [
+        1,
+        1,
+        1
+      ],
+      "ready_per_module": 1,
+      "rss_after_setup_kib": 12252,
+      "rss_before_kib": 12252,
+      "rss_delta_kib": 0,
+      "setup_ms": 0.073269,
+      "setup_ms_per_instance": 0.024423,
+      "statuses": {
+        "Success": 450
+      },
+      "work_ms": {
+        "max": 68.370083,
+        "n": 450,
+        "p50": 65.528642,
+        "p99": 65.902279
+      }
+    },
+    {
+      "calls": 450,
+      "padding_excess_ms": {
+        "max": 2.844786,
+        "n": 450,
+        "p50": 0.143789,
+        "p99": 1.078917
+      },
+      "ready_after_calls": [
+        4,
+        4,
+        4
+      ],
+      "ready_per_module": 4,
+      "rss_after_setup_kib": 14048,
+      "rss_before_kib": 14048,
+      "rss_delta_kib": 0,
+      "setup_ms": 0.163568,
+      "setup_ms_per_instance": 0.013630666666666666,
+      "statuses": {
+        "Success": 450
+      },
+      "work_ms": {
+        "max": 68.509046,
+        "n": 450,
+        "p50": 65.528485,
+        "p99": 65.833801
+      }
+    },
+    {
+      "calls": 450,
+      "padding_excess_ms": {
+        "max": 2.253895,
+        "n": 450,
+        "p50": 0.158069,
+        "p99": 0.872246
+      },
+      "ready_after_calls": [
+        16,
+        16,
+        16
+      ],
+      "ready_per_module": 16,
+      "rss_after_setup_kib": 14048,
+      "rss_before_kib": 14048,
+      "rss_delta_kib": 0,
+      "setup_ms": 0.5099199999999999,
+      "setup_ms_per_instance": 0.010623333333333332,
+      "statuses": {
+        "Success": 450
+      },
+      "work_ms": {
+        "max": 68.127117,
+        "n": 450,
+        "p50": 65.551195,
+        "p99": 66.10842
+      }
+    }
+  ],
+  "runs_per_module": 150
+}
