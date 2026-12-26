@@ -49,6 +49,8 @@ pub enum Error {
     MissingPosting,
     #[error("posting authentication failed")]
     Authentication,
+    #[error("document identifier must be below 2^63 for deletable indexes")]
+    IdOutOfRange,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -612,6 +614,9 @@ impl Server {
         })
     }
 }
+
+pub mod deletion;
+pub use deletion::{DeletableClient, MAX_DOCUMENT_ID};
 
 #[cfg(test)]
 mod tests;
