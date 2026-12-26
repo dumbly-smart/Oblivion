@@ -766,7 +766,11 @@ impl AnchorDatabase {
             "INSERT INTO invocation_receipt(slot, lookup_token, nonce, ciphertext) VALUES (?1, ?2, ?3, ?4)",
             params![slot, lookup.as_slice(), receipt_nonce.as_slice(), receipt_ciphertext],
         )?;
+        #[cfg(all(unix, feature = "test-failpoints"))]
+        pause_at_commit_for_test(CommitPoint::BeforeCommit);
         tx.commit().map_err(|_| Error::CommitIndeterminate)?;
+        #[cfg(all(unix, feature = "test-failpoints"))]
+        pause_at_commit_for_test(CommitPoint::AfterCommit);
         Ok(InvocationReceipt {
             snapshot_id: next_record.snapshot_id().into(),
             generation: next_generation,
@@ -1026,6 +1030,61 @@ fn compare_and_swap_sse_journal(
         return Err(Error::Conflict);
     }
     tx.commit().map_err(|_| Error::CommitIndeterminate)?;
+    Ok(())
+}
+
+/// Test-only pause points around the final SQLite COMMIT of an invocation
+/// receipt. Compiled only with `test-failpoints`; release builds contain no
+/// hook.
+#[cfg(all(unix, feature = "test-failpoints"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommitPoint {
+    BeforeCommit,
+    AfterCommit,
+}
+
+#[cfg(all(unix, feature = "test-failpoints"))]
+fn pause_at_commit_for_test(point: CommitPoint) {
+    let (Some(socket), Some(configured)) = (
+        std::env::var_os("OBLIVION_TEST_WITNESS_PAUSE_SOCKET"),
+        std::env::var_os("OBLIVION_TEST_WITNESS_PAUSE_POINT"),
+    ) else {
+        return;
+    };
+    let wanted = match configured.to_str() {
+        Some("before_commit") => CommitPoint::BeforeCommit,
+        Some("after_commit") => CommitPoint::AfterCommit,
+        _ => panic!("OBLIVION_TEST_WITNESS_PAUSE_POINT must be before_commit or after_commit"),
+    };
+    if wanted != point {
+        return;
+    }
+    let code = match point {
+        CommitPoint::BeforeCommit => 0,
+        CommitPoint::AfterCommit => 1,
+    };
+    pause_at(Path::new(&socket), code).expect("witness commit failpoint handshake failed");
+}
+
+/// Sends `OBWC` plus a one-byte point code, then waits up to 10 seconds for a
+/// release byte equal to 1. The reader is the test harness.
+#[cfg(all(unix, feature = "test-failpoints"))]
+fn pause_at(socket: &Path, point: u8) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    let timeout = Duration::from_secs(10);
+    let mut stream = std::os::unix::net::UnixStream::connect(socket)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    stream.write_all(&[b'O', b'B', b'W', b'C', point])?;
+    stream.flush()?;
+    let mut release = [0_u8; 1];
+    stream.read_exact(&mut release)?;
+    if release != [1] {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid witness failpoint release byte",
+        ));
+    }
     Ok(())
 }
 
@@ -1845,6 +1904,28 @@ mod tests {
         ));
         drop(database);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[cfg(all(unix, feature = "test-failpoints"))]
+    #[test]
+    fn witness_failpoint_handshake_sends_point_marker_and_waits_for_release() {
+        let socket = std::env::temp_dir().join(format!(
+            "obwc-handshake-{}-{}.sock",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut marker = [0_u8; 5];
+            stream.read_exact(&mut marker).unwrap();
+            stream.write_all(&[1]).unwrap();
+            marker
+        });
+        super::pause_at(&socket, 1).unwrap();
+        assert_eq!(&server.join().unwrap(), b"OBWC\x01");
+        let _ = std::fs::remove_file(&socket);
     }
 
     fn invocation(seed: u8, id: [u8; 16], request_digest: [u8; 32]) -> SignedInvocationId {
