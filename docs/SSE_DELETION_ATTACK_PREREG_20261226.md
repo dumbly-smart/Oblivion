@@ -324,11 +324,13 @@ The root is `experiments/results/sse-deletion-attack-20261226/`. It must not exi
 before collection.
 
     config.json                         byte copy of the configuration
+    (Amendment 2026-12-26, before collection: truth files use the `.jsonl`
+    suffix because the collector writes JSON Lines. Content is unchanged.)
     control/
       metadata.json
       observer/leaky_control/trial-00/{profile,target}.jsonl
       auxiliary/leaky_control/trial-00/profile-labels.json
-      private/leaky_control/trial-00/{profile,target}-truth.json
+      private/leaky_control/trial-00/{profile,target}-truth.jsonl
     control-analysis/
       predictions/leaky_control/trial-00.json
       predictions-sha256.json
