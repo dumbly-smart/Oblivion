@@ -34,6 +34,10 @@ enabled. The test uses one local process witness; remote witness-process
 restart at this exact commit boundary and external filesystem behavior remain
 separate checks.
 
+CI now has a separate `commit-window-failpoints` job that runs both opt-in
+integration paths and feature-enabled Clippy on pushes and pull requests. The
+local commands passed; the new hosted CI job has not yet run for this commit.
+
 The probe now retains an idle mTLS invocation holder while witness B is killed
 after generation 2. Witness C opens the same database at a different endpoint,
 rejects immediate lease takeover, then grants a replacement lease after the

@@ -22,6 +22,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --locked --release -p oblivion-store million_operation_oracle -- --ignored --exact
+  commit-window-failpoints:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo test --locked -p oblivion-server --features test-failpoints --test commit_window -- --test-threads=1
+      - run: cargo test --locked -p oblivion-server --features test-failpoints --test pipeline remote_durable_worker_replays_and_restores_state_across_witness_restart -- --exact --test-threads=1
+      - run: cargo clippy --locked -p oblivion-server --all-targets --features test-failpoints -- -D warnings
   analysis:
     runs-on: ubuntu-latest
     steps:
