@@ -34,7 +34,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
 const SLOT: &str = "probe-state-v1";
 const WITNESS_BOOTSTRAP_MAGIC: &[u8; 4] = b"OBWB";
 const WITNESS_READINESS_MAGIC: &[u8; 4] = b"OBWR";
@@ -794,6 +794,17 @@ fn execute_probe(
         json!({"name":"worker_b_commit","elapsed_us":started.elapsed().as_micros(),"worker":"b2","ready":true,"exit_code":0,"generation":2,"assertions":{"counter_is_2":true,"generation_is_2":true,"two_snapshots_retained":true},"objects":objects3}),
     );
 
+    // Keep one real remote anchor lease alive while the witness is stopped.
+    // Its renewal thread still targets B's now-dead loopback address after C
+    // starts, so the persisted lease must block takeover until expiry.
+    let lease_holder_started = Instant::now();
+    let orphaned_lease_holder =
+        invocation_client(b_addr, &ca_path, &client_cert_path, &client_key_path)?;
+    append_action(
+        evidence,
+        json!({"name":"writer_lease_holder_active","elapsed_us":lease_holder_started.elapsed().as_micros(),"assertions":{"holder_acquired":true,"holder_is_remote_invocation_anchor":true,"renewals_target_witness_b":true}}),
+    );
+
     let kill_observation = witness_b.kill_for_probe();
     append_action(
         evidence,
@@ -823,6 +834,60 @@ fn execute_probe(
     if c_pid == b_pid {
         return Err("witness C reused witness B's process identifier".into());
     }
+    if c_addr == b_addr {
+        return Err("witness C reused witness B's endpoint; stale holder would reconnect".into());
+    }
+    let started = Instant::now();
+    let immediate_takeover_rejected =
+        match invocation_client(c_addr, &ca_path, &client_cert_path, &client_key_path) {
+            Err(error) => error
+                .downcast_ref::<oblivion_anchor::Error>()
+                .is_some_and(|error| {
+                    matches!(error, oblivion_anchor::Error::WriterLeaseAlreadyActive)
+                }),
+            Ok(holder) => {
+                drop(holder);
+                false
+            }
+        };
+    append_action(
+        evidence,
+        json!({"name":"writer_lease_persisted_after_restart","elapsed_us":started.elapsed().as_micros(),"witness_pid":c_pid,"assertions":{"immediate_takeover_rejected_as_active":immediate_takeover_rejected,"same_database_reopened":true}}),
+    );
+    if !immediate_takeover_rejected {
+        return Err("witness C did not reject takeover of the still-active persisted lease".into());
+    }
+
+    let expiry_started = Instant::now();
+    let recovery_holder = loop {
+        match invocation_client(c_addr, &ca_path, &client_cert_path, &client_key_path) {
+            Ok(holder) => break holder,
+            Err(error)
+                if error
+                    .downcast_ref::<oblivion_anchor::Error>()
+                    .is_some_and(|error| {
+                        matches!(error, oblivion_anchor::Error::WriterLeaseAlreadyActive)
+                    })
+                    && expiry_started.elapsed() < Duration::from_secs(40) =>
+            {
+                thread::sleep(Duration::from_millis(250));
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    let expiry_wait_us = expiry_started.elapsed().as_micros();
+    drop(recovery_holder);
+    drop(orphaned_lease_holder);
+    append_action(
+        evidence,
+        json!({"name":"writer_lease_takeover_after_expiry","elapsed_us":expiry_wait_us,"witness_pid":c_pid,"assertions":{"takeover_succeeded_after_persisted_lease_expiry":true,"waited_for_expiry":expiry_wait_us >= 25_000_000,"stale_holder_could_not_renew_against_restarted_witness":true}}),
+    );
+    if expiry_wait_us < 25_000_000 {
+        return Err(
+            "writer lease became available before the expected 30-second expiry window".into(),
+        );
+    }
+
     let started = Instant::now();
     let pre_replay_continuity = verify_witness_state(
         c_addr,

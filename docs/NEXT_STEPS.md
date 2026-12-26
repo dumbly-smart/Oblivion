@@ -27,8 +27,11 @@ process, then kills an idle witness with SIGKILL after an acknowledged
 generation-2 commit and opens the same database in a third process. It checks
 exact checkpoint, receipts, absence of a fresh receipt, ORAM counter, and
 snapshot names/lengths/hashes before and after old-request replay, plus two
-fail-closed snapshot fault cases. One clean-source schema-2 fail-stop run is
-archived; the schema-1 graceful process run is retained in
+fail-closed snapshot fault cases. A schema-3 extension now holds a writer lease
+across witness death, checks that restart preserves the active lease, and
+checks that takeover succeeds after expiry. Its focused checks passed and an
+uncommitted full probe passed once; a clean-source run and archive are pending.
+The schema-2 fail-stop and schema-1 graceful process runs remain archived in
 the [graceful process evidence bundle](../experiments/results/shared-snapshot-recovery-graceful-process-20261226/).
 The earlier service-thread run remains in the
 [thread evidence bundle](../experiments/results/shared-snapshot-recovery-thread-20261226/).
@@ -37,7 +40,7 @@ SMB, FUSE, separate-host, network-partition, crash-durability, and storage-
 failure validation remains deployment-dependent and must be reported
 separately.
 
-The eight-action probe exercises bounded missing-object and tampered-object
+The eleven-action probe exercises bounded missing-object and tampered-object
 fixtures through reopened witness C. In both cases a valid generation-2 object is also present in the
 worker-local directory, but the worker fails before readiness because the
 witness-named shared object is absent or fails authentication. Each fault is
@@ -51,7 +54,7 @@ Record UID mapping, mount behavior, failure handling, and crash durability
 separately. Local filesystem evidence cannot substitute for those deployment
 checks.
 
-The serial server suite for the fail-stop increment has one unresolved timing
+The serial server suite for the earlier fail-stop increment has one unresolved timing
 failure: `sse_metadata_discovery_precedes_real_mixed_invocation` misses its
 100 ms preparation deadline by 4–12 ms, including when run alone. Focused
 probe tests, formatting, and server Clippy pass. Before treating the suite as

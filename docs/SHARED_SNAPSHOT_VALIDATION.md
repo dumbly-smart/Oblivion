@@ -43,22 +43,29 @@ The probe runs four actual worker stages:
 3. A new signed request advances state through B. The probe checks response
    counter 2, generation 2, two retained snapshots, and restored ORAM state
    containing counter 2.
-4. While idle after the generation-2 commit, witness B is confirmed alive,
-   then killed with SIGKILL and reaped within a bounded wait. Witness C starts
-   with a distinct PID, opens the same existing SQLite database using the same
-   TLS identity and key, and verifies the exact generation-2 checkpoint,
-   secret handle, both receipt responses, absent fresh receipt, ORAM counter,
-   and two-object manifest including hashes before replay.
-5. A newly started worker replays the original request through witness C. The
+4. The probe acquires a second, idle remote invocation anchor to hold the
+   writer lease. It then confirms witness B is alive, sends SIGKILL, and
+   requires bounded reaping. The retained holder still targets B's endpoint
+   and cannot renew against a different endpoint.
+5. Witness C starts with a distinct PID, opens the same database using the
+   same TLS identity and key, and rejects immediate lease takeover while the
+   persisted lease remains valid. The probe polls for expiry (up to 40
+   seconds), requires takeover to succeed after at least 25 seconds, then
+   releases both the recovered lease and stale holder. This relies on the
+   configured 30-second lease TTL.
+6. Before replay, C must preserve the exact generation-2 checkpoint, secret
+   handle, both receipt responses, absent fresh receipt, ORAM counter, and
+   two-object manifest including hashes.
+7. A newly started worker replays the original request through witness C. The
    probe checks the byte-identical original response, generation 2, and no
    rollback or object deletion. It repeats the exact continuity checks after
    replay.
-6. A missing-object fixture contains only the historical generation-1 shared
+8. A missing-object fixture contains only the historical generation-1 shared
    snapshot while the worker-local state directory contains a valid
    generation-2 copy. The worker must exit before readiness with the
    allowlisted missing-object cause. A healthy replay through the original
    shared root must still succeed afterward.
-7. A tampered-object fixture contains a byte-flipped generation-2 shared
+9. A tampered-object fixture contains a byte-flipped generation-2 shared
    object and a valid generation-2 worker-local copy. The worker must exit
    before readiness with the allowlisted integrity cause. Another healthy
    replay through the original shared root must still succeed afterward.
@@ -82,8 +89,9 @@ cannot silently replace prior evidence.
 
 ## Evidence format
 
-The current JSON report uses `schema_version: 2`. Older thread and graceful
-process evidence bundles retain their original schema-1 reports. The current
+The current JSON report uses `schema_version: 3`. Older thread and graceful
+process evidence bundles retain their original schema-1 reports; the
+fail-stop-only bundle retains schema 2. The current
 report records:
 
 - Git revision and dirty-tree state, plus SHA-256 hashes for the probe and
@@ -94,7 +102,7 @@ report records:
   codes, the witness process restart kind, and the SIGKILL observation
   (including whether witness B was alive, the requested/observed signal, reap
   status, and elapsed time).
-- Eight named actions: six successful recovery stages and two fail-closed
+- Eleven named actions: nine successful recovery stages and two fail-closed
   fault cases. They include elapsed microseconds, worker label, readiness or
   pre-ready EOF, process status, observed generation where applicable,
   Boolean assertions, and the successful stages' sorted object lists.
@@ -110,7 +118,10 @@ from one run, not a statistical estimate.
 
 The clean-source graceful A-to-B process-restart run is preserved separately
 in the [graceful process evidence bundle](../experiments/results/shared-snapshot-recovery-graceful-process-20261226/).
-The schema-2 idle B-SIGKILL to C-reopen run is preserved in the
+The schema-3 writer-lease expiry and idle B-SIGKILL to C-reopen run is
+preserved in the
+[lease-recovery evidence bundle](../experiments/results/shared-snapshot-lease-recovery-20261226/).
+The earlier schema-2 idle B-SIGKILL to C-reopen run is preserved in the
 [fail-stop process evidence bundle](../experiments/results/shared-snapshot-recovery-failstop-20261226/).
 The earlier service-thread run remains in the separate
 [thread evidence bundle](../experiments/results/shared-snapshot-recovery-thread-20261226/).

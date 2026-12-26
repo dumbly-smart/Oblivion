@@ -2,14 +2,15 @@
 
 ## 2026-12-26: shared snapshot recovery probe
 
-The witness continuity check now includes a fail-stop process case. After
-witness B acknowledges the generation-2 commit and becomes idle, the probe
-confirms B is alive, sends SIGKILL, requires signal 9 and bounded reaping, then
-starts witness C with a distinct PID over the same database and key. C must
-reopen the exact checkpoint and receipts, find no fresh receipt, preserve the
-counter and exact two-object hash manifest, and preserve all of them across
-old-request replay. The schema-2 probe also re-runs both fail-closed snapshot
-fixtures through C. The clean-source schema-2 result is stored in the
+The probe now retains an idle mTLS invocation holder while witness B is killed
+after generation 2. Witness C opens the same database at a different endpoint,
+rejects immediate lease takeover, then grants a replacement lease after the
+30-second expiry. The trial takes about 30 seconds and is part of the opt-in
+operator probe, not the short Cargo test tier. The recovered holder and stale
+holder are released before exact checkpoint, receipt, counter, object-manifest
+and replay checks. A schema-3 clean-source evidence run is pending.
+
+The earlier schema-2 fail-stop process-only result remains in the
 [fail-stop process evidence bundle](../experiments/results/shared-snapshot-recovery-failstop-20261226/).
 
 Formatting, warning-denied server Clippy, and the focused example tests pass
