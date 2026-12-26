@@ -6,6 +6,8 @@
 
 The CCS 2017 [Bost–Minaud–Ohrimenko paper](https://acmccs.github.io/papers/p1465-bostA.pdf) distinguishes backward-privacy strengths and develops Janus using puncturable encryption. Its objective concerns what later searches expose after deletion, separately from forward privacy of new updates. It does not erase information already learned by an observer.
 
+The append-only index in `oblivion-sse` has no deletion operation. A client-filtered deletion design, which follows BMO17 section 4.3 and does not claim backward privacy proofs, is specified in [SSE_DELETION_DESIGN.md](SSE_DELETION_DESIGN.md).
+
 The present append-only index has neither deletions nor this property. Filtering deleted IDs at the client would still expose their old server addresses and response volume. Merely rotating future GGM roots would not revoke all previously released capabilities. Calling either operation backward privacy would be incorrect.
 
 A future design would first select a precise deletion leakage function and threat model, then use a reviewed revocation/puncturing construction rather than inventing a modified AEAD. The client would require authoritative durable deletion/version state, exact retries, atomic mutation ordering and rollback protection. Tests would retain every historical request/ciphertext, delete/reinsert overlapping IDs and distinguish newly authorized results from old exposed information. Volume, deletion timing, rebuilds and update-to-search correlations must be recorded. This is a proposed engineering evaluation plan; it is not a claim that puncturing alone solves malicious-server security, client compromise or persistence.
