@@ -28,6 +28,8 @@ snapshot fault cases, and writes versioned redacted JSON evidence. The full
 sequence passed on this host's `tmpfs`; the evidence explicitly says
 `same_host`. The earlier service-thread run is retained in the
 [thread evidence bundle](../experiments/results/shared-snapshot-recovery-thread-20261226/).
+The clean-source process-restart receipt is in a separate
+[process evidence bundle](../experiments/results/shared-snapshot-recovery-process-20261226/).
 See [the probe guide](SHARED_SNAPSHOT_VALIDATION.md). Real NFS,
 SMB, FUSE, separate-host, network-partition, crash-durability, and storage-
 failure validation remains deployment-dependent and must be reported
@@ -41,10 +43,8 @@ followed by a healthy replay, with checkpoint, receipt, object-set, and ORAM
 counter invariants rechecked. These are disposable local tests; they do not
 simulate a storage server or network failure.
 
-**Next engineering action:** preserve a clean process-restart receipt after
-the implementation commit, then run the probe on the intended shared
-filesystem and on two separate hosts when those deployment resources are
-available.
+**Next engineering action:** run the probe on the intended shared filesystem
+and on two separate hosts when those deployment resources are available.
 Record UID mapping, mount behavior, failure handling, and crash durability
 separately. Local filesystem evidence cannot substitute for those deployment
 checks.

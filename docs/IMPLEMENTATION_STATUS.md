@@ -16,9 +16,10 @@ raw paths, credentials, payloads, handles, and process logs. See
 
 The complete process probe passed against fresh local `tmpfs` roots with two
 witness child PIDs and clean A/B exits. It verified the checkpoint handle and
-receipt across database reopen before starting the replacement worker. A
-clean-source evidence run will be preserved separately after this commit. The
-earlier six-action service-thread run from `20c8ddeec` remains in the
+receipt across database reopen before starting the replacement worker. Its
+clean-source six-action run is preserved in the
+[process evidence bundle](../experiments/results/shared-snapshot-recovery-process-20261226/).
+The earlier six-action service-thread run from `20c8ddeec` remains in the
 [thread evidence bundle](../experiments/results/shared-snapshot-recovery-thread-20261226/).
 The evidence says `same_host`; it does not demonstrate disk crash durability,
 NFS/SMB/FUSE behavior, separate hosts, cross-host UID mapping, network

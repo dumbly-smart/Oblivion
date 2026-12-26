@@ -97,6 +97,11 @@ still operational metadata: handle the report as internal deployment evidence
 and avoid publishing it if those names are sensitive. The report is evidence
 from one run, not a statistical estimate.
 
+The current clean-source process-restart run is preserved in a separate
+[process evidence bundle](../experiments/results/shared-snapshot-recovery-process-20261226/).
+The earlier service-thread run remains in the separate
+[thread evidence bundle](../experiments/results/shared-snapshot-recovery-thread-20261226/).
+
 ## Scope and cleanup
 
 A successful run proves only that this sequence worked for the observed

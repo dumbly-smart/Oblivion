@@ -1,0 +1,204 @@
+{
+  "actions": [
+    {
+      "assertions": {
+        "counter_is_1": true,
+        "generation_is_1": true,
+        "one_snapshot": true
+      },
+      "authenticated_witness_ready": true,
+      "elapsed_us": 1111281,
+      "exit_code": 0,
+      "generation": 1,
+      "name": "worker_a_commit",
+      "objects": [
+        {
+          "basename": "snap-8d0cdebd122b711e61003528dca452be.snapshot",
+          "bytes": 5060,
+          "gid": 1000,
+          "mode": "0600",
+          "sha256": "9161ceaa5aa6677e78ef82a6e2bd81545721fad78fff38a02ccc68d4a0784491",
+          "uid": 1000
+        }
+      ],
+      "ready": true,
+      "witness_pid": 287571,
+      "worker": "a1"
+    },
+    {
+      "assertions": {
+        "checkpoint_and_receipt_continuity": true,
+        "generation_unchanged": true,
+        "object_set_unchanged": true,
+        "response_identical": true
+      },
+      "elapsed_us": 970091,
+      "exit_code": 0,
+      "generation": 1,
+      "name": "witness_restart_and_b_replay",
+      "objects": [
+        {
+          "basename": "snap-8d0cdebd122b711e61003528dca452be.snapshot",
+          "bytes": 5060,
+          "gid": 1000,
+          "mode": "0600",
+          "sha256": "9161ceaa5aa6677e78ef82a6e2bd81545721fad78fff38a02ccc68d4a0784491",
+          "uid": 1000
+        }
+      ],
+      "ready": true,
+      "witness_pid": 287661,
+      "worker": "b1"
+    },
+    {
+      "assertions": {
+        "counter_is_2": true,
+        "generation_is_2": true,
+        "two_snapshots_retained": true
+      },
+      "elapsed_us": 1299583,
+      "exit_code": 0,
+      "generation": 2,
+      "name": "worker_b_commit",
+      "objects": [
+        {
+          "basename": "snap-2bbdca11be7398a46ea28163c1add5b2.snapshot",
+          "bytes": 5060,
+          "gid": 1000,
+          "mode": "0600",
+          "sha256": "9a9b530f72e76a52e5bf00f412d5ed36733e4a3b4837116af3fcaf3b6400654c",
+          "uid": 1000
+        },
+        {
+          "basename": "snap-8d0cdebd122b711e61003528dca452be.snapshot",
+          "bytes": 5060,
+          "gid": 1000,
+          "mode": "0600",
+          "sha256": "9161ceaa5aa6677e78ef82a6e2bd81545721fad78fff38a02ccc68d4a0784491",
+          "uid": 1000
+        }
+      ],
+      "ready": true,
+      "worker": "b2"
+    },
+    {
+      "assertions": {
+        "generation_not_rolled_back": true,
+        "response_identical": true,
+        "two_snapshots_retained": true
+      },
+      "elapsed_us": 1233795,
+      "exit_code": 0,
+      "generation": 2,
+      "name": "a_replay_after_b_advance",
+      "objects": [
+        {
+          "basename": "snap-2bbdca11be7398a46ea28163c1add5b2.snapshot",
+          "bytes": 5060,
+          "gid": 1000,
+          "mode": "0600",
+          "sha256": "9a9b530f72e76a52e5bf00f412d5ed36733e4a3b4837116af3fcaf3b6400654c",
+          "uid": 1000
+        },
+        {
+          "basename": "snap-8d0cdebd122b711e61003528dca452be.snapshot",
+          "bytes": 5060,
+          "gid": 1000,
+          "mode": "0600",
+          "sha256": "9161ceaa5aa6677e78ef82a6e2bd81545721fad78fff38a02ccc68d4a0784491",
+          "uid": 1000
+        }
+      ],
+      "ready": true,
+      "worker": "a2"
+    },
+    {
+      "assertions": {
+        "checkpoint_generation_and_secret_unchanged": true,
+        "expected_failure_cause": true,
+        "healthy_replay_succeeded": true,
+        "no_ready_byte": true,
+        "nonzero_normal_exit": true,
+        "original_objects_and_counter_unchanged": true,
+        "receipts_unchanged_and_fresh_token_absent": true
+      },
+      "cause": "missing_snapshot",
+      "elapsed_us": 2026779,
+      "expected_fail_closed_startup": true,
+      "name": "missing_current_snapshot_fail_closed",
+      "process": {
+        "kind": "exit_code",
+        "value": 1
+      },
+      "readiness": "eof_before_ready"
+    },
+    {
+      "assertions": {
+        "checkpoint_generation_and_secret_unchanged": true,
+        "expected_failure_cause": true,
+        "healthy_replay_succeeded": true,
+        "no_ready_byte": true,
+        "nonzero_normal_exit": true,
+        "original_objects_and_counter_unchanged": true,
+        "receipts_unchanged_and_fresh_token_absent": true
+      },
+      "cause": "snapshot_integrity_failure",
+      "elapsed_us": 2022448,
+      "expected_fail_closed_startup": true,
+      "name": "tampered_current_snapshot_fail_closed",
+      "process": {
+        "kind": "exit_code",
+        "value": 1
+      },
+      "readiness": "eof_before_ready"
+    }
+  ],
+  "failure_code": null,
+  "host": {
+    "arch": "x86_64",
+    "egid": 1000,
+    "euid": 1000,
+    "kernel": "6.18.68-1-lts",
+    "os": "linux"
+  },
+  "mount": {
+    "flags": [
+      "rw",
+      "nosuid",
+      "nodev"
+    ],
+    "fstype": "tmpfs",
+    "mount_id": "32"
+  },
+  "outcome": "passed",
+  "parent_pid": 287486,
+  "run_id": "probe-287486-1798267352543252915",
+  "schema_version": 1,
+  "source": {
+    "dirty": false,
+    "probe_sha256": "ad442b8852c7b40e9412e44b5559a7755c842f3bc7385fd9264c930e0098a3b9",
+    "revision": "e11b7b0f85d6a845ec4fb5a5dbed9a69ba550bb9",
+    "worker_sha256": "8c7fe0b319ca43f2a97b23c620aa5852c0e93aa974cb170971fbba12dd3cd446"
+  },
+  "started_utc": 1798267352,
+  "topology": "same_host",
+  "witness_processes": [
+    {
+      "exit_code": 0,
+      "pid": 287571,
+      "stage": "before_restart"
+    },
+    {
+      "checkpoint_and_receipt_continuity": true,
+      "database_reopened": true,
+      "pid": 287661,
+      "stage": "after_restart"
+    },
+    {
+      "exit_code": 0,
+      "pid": 287661,
+      "stage": "after_probe"
+    }
+  ],
+  "witness_restart_kind": "same_database_and_key_process_restart"
+}
