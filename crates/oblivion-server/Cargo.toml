@@ -25,4 +25,4 @@ workspace = true
 
 [dev-dependencies]
 rcgen = "0.14"
-rustix = { version = "1", features = ["pipe"] }
+rustix = { version = "1", features = ["pipe", "process"] }

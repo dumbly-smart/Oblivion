@@ -1,0 +1,95 @@
+# Shared snapshot recovery probe
+
+The `shared-snapshot-probe` example exercises the real `oblivion-server`
+executor worker against a loopback mTLS witness and an operator-selected
+shared snapshot directory. The shell wrapper builds the server binary and the
+probe with Cargo's locked dependency graph, then invokes the probe:
+
+```sh
+mkdir -p /mnt/oblivion-probe/shared /var/tmp/oblivion-probe/private
+chmod 700 /mnt/oblivion-probe/shared /var/tmp/oblivion-probe/private
+scripts/probe-shared-snapshots.sh \
+  --shared-root /mnt/oblivion-probe/shared \
+  --private-root /var/tmp/oblivion-probe/private \
+  --report /var/tmp/oblivion-probe/evidence.json
+```
+
+Both roots must already exist as absolute, real directories. They must not
+overlap. The report path must not already exist, and its parent must be
+writable. The probe refuses a pre-existing `slot-probe-state-v1`; it creates a
+new mode-0700 slot and does not reuse or overwrite existing shared data. Use a
+new empty slot root for each run. The private root holds ephemeral mTLS
+credentials, the witness database, and separate A/B worker-local state
+directories. Restrict that root to the operator account.
+
+The probe runs four actual worker stages:
+
+1. Worker A performs a signed stateful invocation. The probe checks response
+   counter 1, witness generation 1, exactly one published encrypted snapshot,
+   and restored ORAM state containing counter 1.
+2. It stops and restarts the witness process with the same database and key.
+   Worker B starts with a different private state directory and replays the
+   original signed request. The probe checks byte-identical response, the
+   same receipt generation and snapshot ID, and an unchanged shared object
+   set.
+3. A new signed request advances state through B. The probe checks response
+   counter 2, generation 2, two retained snapshots, and restored ORAM state
+   containing counter 2.
+4. A newly started worker replays the original request. The probe checks the
+   byte-identical original response, generation 2, and no rollback or object
+   deletion.
+
+The worker readiness and request/response pipe protocol have bounded waits;
+the probe terminates and reaps a worker on failure. The loopback witness has a
+shutdown guard. A failed run exits nonzero and writes a failure outcome when
+the probe has successfully claimed the requested report path. The report is
+created exclusively, so concurrent or repeated use of the same report name
+cannot silently replace prior evidence.
+
+## Evidence format
+
+The JSON report uses `schema_version: 1`. It records:
+
+- Git revision and dirty-tree state, plus SHA-256 hashes for the probe and
+  worker binaries.
+- Host OS, kernel release, architecture, effective UID and effective GID.
+- Filesystem type, mount ID, and only allowlisted mount flags.
+- `topology: "same_host"` and the kind of witness restart.
+- Four named actions with elapsed microseconds, worker label, readiness,
+  process exit code, observed generation, Boolean assertions, and a sorted
+  snapshot object list.
+- Snapshot basenames, byte lengths, numeric UID/GID, permission bits, and
+  SHA-256 hashes.
+- Overall outcome and an allowlisted failure code.
+
+It does not include raw filesystem paths, mount sources, credentials, anchor
+handles, request payloads, or worker logs. Snapshot basenames and hashes are
+still operational metadata: handle the report as internal deployment evidence
+and avoid publishing it if those names are sensitive. The report is evidence
+from one run, not a statistical estimate.
+
+## Scope and cleanup
+
+A successful run proves only that this sequence worked for the observed
+single-host filesystem, local process boundary, and recorded binaries. A
+`tmpfs` result is not evidence about disk persistence. A local directory is
+not evidence about NFS, SMB, FUSE, cross-host visibility, UID mapping, crash
+durability, network partitions, storage restart, or concurrent-host behavior.
+The probe does not inject storage deletion, corruption, permission changes, or
+network failures. Those require separate disposable fixtures and explicit
+deployment evidence.
+
+The probe leaves its shared slot and private run directory in place. This is
+deliberate: shared snapshot storage is append-only while workers are active,
+and a probe failure must not trigger automatic deletion of possibly current
+state. After confirming that the probe's witness and all workers have stopped,
+an operator can remove the unique `slot-probe-state-v1` directory and matching
+private `probe-*` run directory. Do not remove shared snapshots while any
+worker for that slot may still be running. Keep the JSON report separately if
+it is part of the experiment record.
+
+The underlying process-isolated executor is not a TEE. This probe checks
+recovery behavior; it does not establish hardware-backed confidentiality,
+cryptographic audit, anti-rollback against witness database restoration, or
+production readiness. See [the shared snapshot contract](REMOTE_SHARED_SNAPSHOTS.md),
+[security assumptions](SECURITY_ASSUMPTIONS.md), and [threat model](THREAT_MODEL.md).

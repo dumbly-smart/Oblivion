@@ -1,5 +1,35 @@
 # Implementation and evidence status
 
+## 2026-12-26: shared snapshot recovery probe
+
+Added `scripts/probe-shared-snapshots.sh` and the standalone
+`shared-snapshot-probe` example. It uses actual executor worker processes,
+distinct worker-local state directories, a loopback mTLS witness that is
+restarted with the same database and key, and the configured shared snapshot
+directory. The four stages verify generation/counter 1, exact replay after
+witness restart, generation/counter 2 with both snapshots retained, and
+replay of the original request without rollback. Both restored ORAM states are
+read and checked. The evidence schema is versioned JSON and omits raw paths,
+credentials, payloads, handles, and process logs. See
+[the operator probe guide](SHARED_SNAPSHOT_VALIDATION.md).
+
+The complete probe passed once against fresh local `tmpfs` roots. Its four
+reported actions had exit code 0; snapshot objects were 5,060 bytes with mode
+0600 and the observed effective UID/GID. This is same-host tmpfs evidence only.
+It does not demonstrate disk crash durability, NFS/SMB/FUSE behavior, separate
+hosts, UID mapping between hosts, network partitions, storage failure
+injection, or high availability. The first run failed after the replay stage
+because a fresh worker was sent batch epoch 2; the corrected probe uses the
+first request epoch for each fresh worker and then passed. The failure bundle
+was kept in disposable `/dev/shm` only and is not included as a result.
+
+Probe source checks passed `cargo fmt --all --check`, warning-denied server
+Clippy across all targets, shell syntax validation, and `git diff --check`.
+The wrapper-built probe also completed the four-stage run. The complete server
+suite passed after this increment: 2 library, 18 binary, 4 epoch-sweep, and
+25 pipeline tests. The full workspace suite was not rerun. No fault injection
+against missing or corrupted shared objects was implemented.
+
 ## 2026-12-26: shared snapshot recovery for remote invocation workers
 
 Commit `702e1c987` adds opt-in shared snapshot recovery for the remote-mTLS

@@ -21,15 +21,23 @@ intentionally ignored. No post-fix full-workspace result is claimed. See the
 The shared path is append-only while workers run. Snapshot files are mode
 0600, so cross-host workers need compatible effective UID mappings. Local
 filesystem tests do not verify NFS, SMB, FUSE, cross-host failures, or
-availability. The next feasible engineering task is a reproducible deployment
-recovery harness. It should create two worker-local state directories, start
-and restart the witness and workers, exercise a stateful invocation and replay,
-and record filesystem type/mount details, effective UID and object ownership,
-snapshot names/sizes, exit status, and hashes in a machine-readable bundle.
-It should first reproduce the current same-host result and be runnable by an
-operator against a chosen mount. Real NFS, SMB, FUSE, separate-host, network
-partition, and storage-failure validation remains deployment-dependent and
-must be reported separately from the harness's local result.
+availability. A reusable local operator probe now creates distinct worker
+state directories, restarts the witness, checks a stateful commit, replay,
+second commit, and old replay, and writes versioned redacted JSON evidence.
+The full sequence passed on this host's `tmpfs`; the evidence explicitly says
+`same_host`. See [the probe guide](SHARED_SNAPSHOT_VALIDATION.md). Real NFS,
+SMB, FUSE, separate-host, network-partition, crash-durability, and storage-
+failure validation remains deployment-dependent and must be reported
+separately. The probe does not inject missing or corrupted shared objects.
+
+**Next engineering action:** add bounded, disposable fault cases for a missing
+and a tampered witness-referenced snapshot, verify the replacement worker
+fails closed even when it has other local files, and preserve a redacted
+failure receipt. Keep each case isolated in a new slot and never mutate a
+configured operator slot. After that, run the harness on the intended shared
+filesystem and on two separate hosts when those deployment resources are
+available. A local filesystem is not a substitute for those deployment
+checks.
 
 Witness replication, hardware anti-rollback, real TEE protection, SSE
 transaction composition, and arbitrary external effects remain separate

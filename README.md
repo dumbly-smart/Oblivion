@@ -11,6 +11,7 @@ An experimental privacy-preserving serverless research prototype in Rust. Oblivi
 - [Reports and evidence](REPORTS.md) indexes measurements and explains how to interpret controls and uncertainty.
 - [Current progress](PROGRESS.md) records the latest verified revision, failures, and next action.
 - [Contributor instructions](AGENTS.md) define code discovery, security, experiment, and delivery workflow.
+- [Shared snapshot recovery probe](docs/SHARED_SNAPSHOT_VALIDATION.md) documents the local operator harness and its redacted evidence format.
 
 ## Implemented
 
