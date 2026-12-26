@@ -57,12 +57,11 @@ Record UID mapping, mount behavior, failure handling, and crash durability
 separately. Local filesystem evidence cannot substitute for those deployment
 checks.
 
-The serial server suite for the earlier fail-stop increment has one unresolved timing
-failure: `sse_metadata_discovery_precedes_real_mixed_invocation` misses its
-100 ms preparation deadline by 4–12 ms, including when run alone. Focused
-probe tests, formatting, and server Clippy pass. Before treating the suite as
-green, determine whether the deadline is an overly tight test bound or a real
-regression; keep the failure explicit until then.
+One earlier serial server run missed the `sse_metadata_discovery_precedes_real_mixed_invocation`
+100 ms execution deadline by 4–12 ms. A standalone rerun and a second complete
+serial server suite passed. Keep the timing sensitivity documented; the
+passing rerun does not establish a fixed upper bound. Focused probe tests,
+formatting, and server Clippy pass. The full workspace suite was not rerun.
 
 Witness replication, hardware anti-rollback, real TEE protection, SSE
 transaction composition, and arbitrary external effects remain separate

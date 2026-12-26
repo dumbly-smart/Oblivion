@@ -15,13 +15,23 @@ recovery polling start to takeover was 29.917 seconds. Raw evidence is in the
 The earlier schema-2 fail-stop process-only result remains in the
 [fail-stop process evidence bundle](../experiments/results/shared-snapshot-recovery-failstop-20261226/).
 
+The clean-source lease trial is preserved in the
+[lease recovery evidence bundle](../experiments/results/shared-snapshot-lease-recovery-20261226/).
 Formatting, warning-denied server Clippy, and the focused example tests pass
-(7/7). A serial complete server run passed 2 library, 18 binary, and 4
-epoch-sweep tests, then passed 24/25 pipeline tests. The remaining
-`sse_metadata_discovery_precedes_real_mixed_invocation` test exceeded its
-100 ms preparation deadline (104–112 ms) when run alone and in the suite. This
-is recorded as an unresolved timing-sensitive failure; no passing full server
-suite is claimed for this increment. The full workspace suite was not run.
+(7/7). One serial server run passed 2 library, 18 binary, and 4 epoch-sweep
+tests but missed the pipeline test
+`sse_metadata_discovery_precedes_real_mixed_invocation` at its 100 ms
+execution deadline (104–112 ms). A standalone rerun passed, followed by a
+second complete serial server run with 2 library, 18 binary, 4 epoch-sweep,
+and all 25 pipeline tests passing. The exact rerun command was:
+
+```sh
+TMPDIR=/dev/shm OBLIVION_TEST_TEMP_ROOT=/dev/shm/oblivion-shared-snapshot-tests \
+  cargo test --locked -p oblivion-server -- --test-threads=1
+```
+
+This is a transient timing-sensitive miss with a subsequent passing rerun,
+not evidence of a fixed timing bound. The full workspace suite was not run.
 
 These process tests prove only that an idle witness can be killed after an
 acknowledged commit, another process can reopen the same local database, and
@@ -55,7 +65,7 @@ campaign detected and fixed a harness lease-contention false positive before
 the passing run.
 
 Probe source checks passed `cargo fmt --all --check`, warning-denied server
-Clippy across all targets, shell syntax validation, five example tests, and
+Clippy across all targets, shell syntax validation, seven example tests, and
 `git diff --check`. The complete server suite passed: 2 library, 18 binary, 4
 epoch-sweep, and 25 pipeline tests. The full workspace suite was not rerun.
 Fault injection covers one missing current object and one single-byte tampered
