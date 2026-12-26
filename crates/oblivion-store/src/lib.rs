@@ -8,6 +8,7 @@ mod backend;
 mod config;
 mod file_backend;
 mod oram;
+mod recursive;
 
 pub use backend::{Backend, MemoryBackend, StorageDirection, StorageEvent};
 pub use config::Config;
@@ -15,6 +16,11 @@ pub use file_backend::FileBackend;
 pub use oram::{
     CheckpointAnchor, CheckpointAnchorRecord, MAX_SNAPSHOT_BYTES, PathOram, PrivateStats,
     TRUSTED_CHECKPOINT_HANDLE_BYTES, TrustedCheckpoint,
+};
+pub use recursive::{
+    DEFAULT_STASH_LIMIT as RECURSIVE_DEFAULT_STASH_LIMIT,
+    MAX_BLOCK_BYTES as RECURSIVE_MAX_BLOCK_BYTES, MAX_BLOCKS as RECURSIVE_MAX_BLOCKS,
+    RecursiveOram, RecursiveStats,
 };
 
 #[derive(Debug, thiserror::Error)]
