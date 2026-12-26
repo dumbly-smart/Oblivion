@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "study": "dp-cover-evaluation-20261226",
+  "preregistration": "docs/DP_COVER_EVALUATION_PREREG_20261226.md",
+  "output_directory": "experiments/results/dp-cover-evaluation-20261226",
+  "population": 1024,
+  "replicates": 30,
+  "draws_per_hypothesis": 2000,
+  "bootstrap": {"resamples": 5000, "seed": 20270980, "interval": "percentile_95"},
+  "adjacent_loads": [0, 8, 32, 128],
+  "large_pairs": [[0, 64], [0, 1024]],
+  "modes": [
+    {"name": "unpadded", "kind": "exact"},
+    {"name": "fixed_rate", "kind": "constant"},
+    {"name": "dp_eps1", "kind": "dp", "epsilon_num": 1, "epsilon_den": 1, "shift": 15},
+    {"name": "dp_eps005", "kind": "dp", "epsilon_num": 1, "epsilon_den": 20, "shift": 337},
+    {"name": "dp_eps001", "kind": "dp", "epsilon_num": 1, "epsilon_den": 100, "shift": 1843}
+  ],
+  "classifier": "likelihood_ratio_exact_integer_ties_to_lower",
+  "metric": "balanced_accuracy_per_replicate_mean_over_30",
+  "randomness": "operating-system RNG via DpCoverSampler::sample"
+}
