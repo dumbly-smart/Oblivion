@@ -2353,3 +2353,8 @@ whether to redesign the Azure window.
 No real-deadline test failure was observed in the runs recorded here. Earlier
 intermittent failures recorded in the C4 commit messages (`2fcb2353b`, `7601ff9a3`)
 were not reproduced in the later serial runs. They are not claimed as root-caused.
+
+Correction to the closure record above. The registry inclusion commit `3a53fe3e4`
+contains 21 tests in `crates/oblivion-registry/tests/inclusion.rs`, not 18. That
+count changed when the file was rewritten after review. The crate's tests at that
+commit were 21 inclusion and 7 existing, and both passed with clippy clean.
