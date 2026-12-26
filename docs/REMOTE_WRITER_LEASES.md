@@ -126,3 +126,13 @@ These tests establish behavior of this implementation under the test witness
 and clock. They are not a proof of lease safety under clock faults, database
 rollback, malicious witness behavior, host compromise, or arbitrary external
 side effects.
+
+## Witness process kill tests (2026-12-26)
+
+`crates/oblivion-anchor/tests/witness_commit_crash.rs` runs the real
+`oblivion-anchor-remote` binary built with `test-failpoints`. It pauses at two
+points around the final SQLite COMMIT of an invocation receipt, then sends
+SIGKILL. It checks the client result and state after restart. Evidence here is
+limited to a local witness process killed by SIGKILL. It says nothing about
+power loss, kernel or filesystem failure, or separate hosts. Release binaries
+built without the feature contain no failpoint strings.
