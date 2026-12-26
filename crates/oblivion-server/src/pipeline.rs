@@ -299,19 +299,16 @@ impl WorkerState {
             }
         };
 
+        if let Some(shared) = &shared_snapshots {
+            // Resolve the existing prefix and any missing suffix before
+            // creating or chmodding a caller-supplied path.
+            shared.ensure_private_state_path(&state_dir)?;
+        }
         fs::create_dir_all(&state_dir)?;
         let state_metadata = fs::symlink_metadata(&state_dir)?;
         if !state_metadata.is_dir() || state_metadata.file_type().is_symlink() {
             return Err("anchor state directory must be a real directory".into());
         }
-        fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o700))?;
-        let snapshot_dir = state_dir.join("snapshots");
-        fs::create_dir_all(&snapshot_dir)?;
-        let snapshot_metadata = fs::symlink_metadata(&snapshot_dir)?;
-        if !snapshot_metadata.is_dir() || snapshot_metadata.file_type().is_symlink() {
-            return Err("anchor snapshot directory must be a real directory".into());
-        }
-        fs::set_permissions(&snapshot_dir, fs::Permissions::from_mode(0o700))?;
         if let Some(shared) = &shared_snapshots {
             let local = fs::canonicalize(&state_dir)?;
             if shared.overlaps_path(&local) {
@@ -321,6 +318,23 @@ impl WorkerState {
                 );
             }
         }
+        fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o700))?;
+        let snapshot_dir = state_dir.join("snapshots");
+        fs::create_dir_all(&snapshot_dir)?;
+        let snapshot_metadata = fs::symlink_metadata(&snapshot_dir)?;
+        if !snapshot_metadata.is_dir() || snapshot_metadata.file_type().is_symlink() {
+            return Err("anchor snapshot directory must be a real directory".into());
+        }
+        if let Some(shared) = &shared_snapshots {
+            let local = fs::canonicalize(&snapshot_dir)?;
+            if shared.overlaps_path(&local) {
+                return Err(
+                    "shared snapshot directory must not overlap the private worker state directory"
+                        .into(),
+                );
+            }
+        }
+        fs::set_permissions(&snapshot_dir, fs::Permissions::from_mode(0o700))?;
 
         let generation = current.as_ref().map(|record| record.generation());
         let current_snapshot_id = current

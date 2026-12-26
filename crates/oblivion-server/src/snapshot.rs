@@ -9,7 +9,7 @@ use rand::{RngCore, rngs::OsRng};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 const MAX_SNAPSHOT_ID_BYTES: usize = 96;
@@ -58,6 +58,19 @@ impl SnapshotStore {
             || self.root.starts_with(path)
             || path.starts_with(&self.directory)
             || self.directory.starts_with(path)
+    }
+
+    /// Reject a proposed private worker state path that overlaps shared
+    /// storage before the caller creates it or changes any permissions.
+    pub(crate) fn ensure_private_state_path(&self, path: &Path) -> io::Result<()> {
+        let prospective = canonicalize_prospective_path(path)?;
+        if self.overlaps_path(&prospective) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "shared snapshot directory must not overlap the private worker state directory",
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn object_path(&self, snapshot_id: &str) -> io::Result<PathBuf> {
@@ -158,6 +171,35 @@ impl SnapshotStore {
             .transpose()
             .map(|entry| entry.is_some())
     }
+}
+
+fn canonicalize_prospective_path(path: &Path) -> io::Result<PathBuf> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut resolved = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::RootDir | Component::Prefix(_) => resolved.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::Normal(part) => {
+                let candidate = resolved.join(part);
+                match fs::symlink_metadata(&candidate) {
+                    Ok(_) => resolved = fs::canonicalize(candidate)?,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        resolved.push(part);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    }
+    Ok(resolved)
 }
 
 fn valid_slot(slot: &str) -> bool {
@@ -416,6 +458,45 @@ mod tests {
 
         assert!(shared.overlaps_path(&fs::canonicalize(&worker_state).unwrap()));
         assert!(shared.overlaps_path(&fs::canonicalize(&shared_root).unwrap()));
+    }
+
+    #[test]
+    fn overlap_preflight_rejects_missing_nested_path_without_creating_it() {
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
+
+        let parent = TestDirectory::new();
+        let shared_root = parent.0.join("shared-root");
+        fs::create_dir(&shared_root).unwrap();
+        let shared = store(&shared_root, "server-state-v1");
+        let nested_state = shared_root.join("worker/new/state");
+        let root_mode = fs::metadata(&shared_root).unwrap().permissions().mode();
+
+        assert!(shared.ensure_private_state_path(&nested_state).is_err());
+
+        assert!(!shared_root.join("worker").exists());
+        assert_eq!(
+            fs::metadata(&shared_root).unwrap().permissions().mode(),
+            root_mode
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overlap_preflight_resolves_symlink_alias_without_creating_nested_path() {
+        use std::os::unix::fs::symlink;
+
+        let parent = TestDirectory::new();
+        let shared_root = parent.0.join("shared-root");
+        fs::create_dir(&shared_root).unwrap();
+        let shared = store(&shared_root, "server-state-v1");
+        let alias = parent.0.join("shared-alias");
+        symlink(&shared_root, &alias).unwrap();
+        let nested_state = alias.join("worker/new/state");
+
+        assert!(shared.ensure_private_state_path(&nested_state).is_err());
+
+        assert!(!shared_root.join("worker").exists());
     }
 
     #[cfg(unix)]
