@@ -2358,3 +2358,33 @@ Correction to the closure record above. The registry inclusion commit `3a53fe3e4
 contains 21 tests in `crates/oblivion-registry/tests/inclusion.rs`, not 18. That
 count changed when the file was rewritten after review. The crate's tests at that
 commit were 21 inclusion and 7 existing, and both passed with clippy clean.
+
+## 2026-12-27 DPF backend validation at source 904d648cf
+
+The owner accepted the MPL-2.0 licence of `prio` 0.18.1 on 2026-12-27. The DPF
+backend is in `crates/oblivion-pir/src/dpf.rs` (commit `6c783a435`), with the
+review fixes in `904d648cf`. An Opus read-only review returned APPROVE WITH
+CHANGES; the fixes are in `904d648cf`. Its checks are described in
+[docs/DPF_PIR_DECISION.md](DPF_PIR_DECISION.md#outcome-2026-12-27).
+
+Validator: `.venv/bin/python scripts/validate.py target/validation-20261227-dpf`
+exited 0. The source digest was `62a3003e9c33896d…` before and after the run, so
+the source did not change during validation. The validator's output is local
+(under `target/`) and is not committed.
+
+| Command | Exit | Result |
+| --- | ---: | --- |
+| `cargo fmt --all --check` | 0 | clean |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | 0 | clean |
+| `cargo test --locked --workspace -- --test-threads=1` | 0 | 299 passed, 0 failed, 2 ignored (11 new DPF tests: 10 in `dpf.rs`, 1 in `dpf_vector.rs`) |
+| `cargo build --locked --release --workspace --bins --examples` | 0 | built |
+| `research/oram_reference`: fmt, clippy, test, release build | 0, 0, 0, 0 | — |
+| `python -m unittest discover -s research/tests` | 0 | 362 tests, OK |
+| `cargo test --locked --release -p oblivion-store million_operation_oracle -- --ignored --exact` | 0 | 1 passed in 114.9 s |
+
+Also run: `cargo build --locked --offline` in `research/pir_reference/naive`, exit 0.
+The lock file of that workspace was regenerated in `904d648cf`. The change is
+additive, and `--locked` passes.
+
+Not measured: DPF timing (key generation, expansion, scan). No timing campaign has
+run. Not reviewed: no independent cryptographic review of the module has occurred.

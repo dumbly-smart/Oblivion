@@ -136,34 +136,30 @@ application-level encrypted journal-byte amplification ranged from 84.037× to
 
 ## Verification status
 
-For unchanged Rust source `24ded25d`, `cargo fmt --all --check`,
-`cargo clippy --locked --workspace --all-targets -- -D warnings`, and a fresh
-`cargo test --locked --workspace -- --test-threads=1` rerun all exited 0. The
-workspace suite passed with one intentionally ignored million-operation ORAM
-stress test. Before that rerun, one full suite had exited 101 when
-`oblivion-server/tests/pipeline.rs::sse_metadata_discovery_precedes_real_mixed_invocation`
-received a `Timeout` during a 100 ms invocation. Its retained fixture was
-`/tmp/oblivion-sse-demo-6450479058385519197`; the private execution record
-reported about 86.1 ms of work and a 100.29 ms response elapsed time. The
-focused test then passed six sequential executions, and the full serial suite
-passed on rerun. This narrows the observation to an intermittent failure but
-does not establish its cause. No deadline, retry, or test threshold was
-changed. The million-operation stress tier, Python suite, and hosted CI have
-not been run for this source revision.
+Current source revision: `904d648cf` (DPF backend and review fixes on top of
+`6c783a435`). The validator `.venv/bin/python scripts/validate.py
+target/validation-20261227-dpf` exited 0 for all ten commands. The source digest
+was `62a3003e9c33896d…` before and after the run. Commands and exit codes:
 
-The full research Python suite most recently passed 252 tests with four skips
-after adding the transition-bundle verifier; its four focused tests also
-passed. The full validation script and million-operation ORAM stress tier have
-not been run for this increment. Earlier Python suites passed 246 tests with
-four skips after building all workspace examples and the separate locked
-ORAM reference workspace. Its first run had five setup failures caused by
-absent release binaries in that worktree; no test failed after prerequisites
-were built. The focused study suite passed 9 tests and the isolated-process
-suite passed 3; the primary bundle verifier's six focused tests also passed.
-For the frequency-verifier increment, a fresh suite passed 252 tests with
-four skips, including six focused tests for that verifier. Earlier gate
-results remain valid only for their recorded revisions. See the per-commit evidence in
+- `cargo fmt --all --check`: 0.
+- `cargo clippy --locked --workspace --all-targets -- -D warnings`: 0.
+- `cargo test --locked --workspace -- --test-threads=1`: 0. Total 299 passed, 0
+  failed, 2 ignored.
+- `cargo build --locked --release --workspace --bins --examples`: 0.
+- Reference `research/oram_reference`: fmt, clippy, test and release build, all 0.
+- `.venv/bin/python -m unittest discover -s research/tests`: 0. 362 tests, OK.
+- `cargo test --locked --release -p oblivion-store million_operation_oracle -- --ignored --exact`:
+  0. 1 passed in 114.9 s.
+
+The PIR reference workspace `research/pir_reference/naive` was not part of the
+validator. It builds with `cargo build --locked --offline`, exit 0, at this revision.
+
+Not run for this revision: the CI failpoint commands (run locally at
+`cbf581fe1`), and the hosted CI result for `904d648cf`, which is listed in
 [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md).
+
+Earlier gate results remain valid only for their recorded revisions. See the
+per-commit evidence in [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md).
 
 ## Latest ORAM study
 
@@ -235,11 +231,12 @@ externally visible request/response boundary under a frozen protocol.
    generalize to packet-capture or remote-network timing.
 3. The optional extension scope from the 2026-12-26 completion plan is closed
    (see [COMPLETION_AUDIT.md](docs/COMPLETION_AUDIT.md) and
-   [REPORTS.md](REPORTS.md)). Two items remain open for the owner. The first is
-   the DPF PIR implementation, which waits for acceptance of the MPL-2.0 licence
-   of `prio`. The second is whether the Azure window should be redesigned, since
-   the chosen window overloads the simulator. Deployment-dependent items stay open
-   in [docs/NEXT_STEPS.md](docs/NEXT_STEPS.md), preserving the threat model.
+   [REPORTS.md](REPORTS.md)). The DPF PIR backend is an opt-in library (`6c783a435`).
+   The owner accepted the MPL-2.0 licence of `prio` on 2026-12-27. Its independent
+   cryptographic review is still open. One owner decision remains: whether the
+   Azure window should be redesigned, since the chosen window overloads the
+   simulator. Deployment-dependent items stay open in
+   [docs/NEXT_STEPS.md](docs/NEXT_STEPS.md), preserving the threat model.
 
 Known boundaries remain: no hardware TEE or attestation; no proof that PIR
 servers do not collude; a single trusted witness can be rolled back and sees

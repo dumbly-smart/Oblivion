@@ -165,6 +165,4 @@ defaults, and deployment items stay open in [NEXT_STEPS.md](docs/NEXT_STEPS.md).
 - **Azure Functions 2019 window (simulator):** [run record](docs/AUTOSCALER_AZURE_20261226.md).
   The chosen five-minute window offers about 29 times the configured capacity,
   so the run does not compare policies.
-- **Two-server DPF PIR (decision):** [decision note](docs/DPF_PIR_DECISION.md).
-  Implementation has not started and needs the owner to accept the MPL-2.0
-  licence of `prio`.
+- **Two-server DPF PIR (opt-in library):** [decision note](docs/DPF_PIR_DECISION.md) and code in `crates/oblivion-pir/src/dpf.rs`. The owner accepted the MPL-2.0 licence of `prio` on 2026-12-27. It is not used by the runtime, and it has no independent cryptographic review.

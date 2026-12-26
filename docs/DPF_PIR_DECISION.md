@@ -219,3 +219,47 @@ optional.
 
 In any of these cases, P07's DPF part returns to open and optional. No fallback
 to a hand-written DPF is permitted.
+
+## Outcome (2026-12-27)
+
+The project owner accepted the MPL-2.0 licence of `prio` 0.18.1 on 2026-12-27,
+which satisfies step 0. The implementation is in `crates/oblivion-pir/src/dpf.rs`,
+with tests in `crates/oblivion-pir/tests/dpf.rs` and `dpf_vector.rs`. Commits:
+`6c783a435` (implementation) and `904d648cf` (review fixes). The notice is in
+[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+
+Step results:
+
+- **Step 0.** The public API works without patching. `prio` is pinned exactly and
+  the lock file was regenerated. The PIR reference workspace lock file was
+  regenerated too, and `--locked` passes there.
+- **Step 1.** Geometry, key layout and context are implemented as specified. A key
+  is at most 260 bytes. Party comes from the slot, never from the message. The
+  `DpfQueryPair` type has no `Debug` implementation.
+- **Step 2.** prio's published IDPF vector matches on every prefix of every level.
+  Decoding uses prio's field types, because the vector is not XOR. A one-value
+  mutation fails the test. Key generation is not checked, because prio keeps its
+  seeded generator private.
+- **Step 3.** Every target on 12 small domains gives the unit vector. At 10,000 and
+  1,000,000 records, the first, last and block-boundary targets also give the unit
+  vector, and their records are recovered.
+- **Step 4.** Empty, truncated, extended, wrong-geometry and nonzero-unused-control-bit
+  messages return `Error::Shape`. Every single-bit flip in both keys at N = 1,024
+  gives either a mask or a typed error, with no panic. The test does not claim
+  detection; see the next section.
+- **Step 5.** The mask is expanded through a bounded cache of 64 entries and passed
+  to the unchanged `Database::answer`. Recovered records equal those from the XOR
+  scheme. Keys never enter `secure` or `wire`.
+- **Step 6.** Message lengths match the table exactly, and DPF is smaller than the
+  basic query from N = 777. Timing was **not measured**: no separate key-generation,
+  expansion or scan timings have been reported, and no timing campaign has been
+  run.
+
+Review: an Opus read-only review returned APPROVE WITH CHANGES. Its findings were
+the lock file gap, the missing unit-vector checks at large sizes, the undocumented
+party mapping, the byte-level-only corruption test, the RNG failure modes and the
+wording of "optional". The fix commit addresses each one. The review found no
+correctness or index-privacy defect.
+
+Still open: independent cryptographic review of this module, the timing campaign
+in step 6, and the owner's decision on the Azure window, which is separate.

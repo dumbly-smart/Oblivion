@@ -20,14 +20,13 @@ document. Nothing here is a runtime default change or a deployment claim.
 | Recursive position-map ORAM (O11, plan R1-R3) | Complete as a library | Authenticated tree `4476cd417`; oracle, measurements and doc `309d741bb`, [report](docs/RECURSIVE_ORAM_20261226.md) | Not used by the runtime or checkpoint recovery. Stash bound enforced, not proven |
 | Registry inclusion proofs (P06, plan I1) | Complete as a library | `3a53fe3e4`; 21 tests in `crates/oblivion-registry/tests/inclusion.rs`; [REGISTRY.md](docs/REGISTRY.md) | Runtime uses the full catalog. Proofs reveal position and length |
 | Prewarmed instance pool (A06, plan K1) | Complete as an opt-in option, default 0 | `bdba5f597`; 8 tests in `crates/oblivion-exec/tests/ready.rs`; [measurement](docs/EXEC_READY_POOL_20261226.md) | Refill fits the padded interval; no guest-window gain measured on this workload |
-| Two-server DPF PIR (P07, plan F1) | Decision only | `cbf581fe1`, [decision](docs/DPF_PIR_DECISION.md) | Not implemented. Waits for owner acceptance of MPL-2.0 for `prio`; non-collusion assumption applies |
+| Two-server DPF PIR (P07, plan F1) | Opt-in library | `6c783a435`; tests in `crates/oblivion-pir/tests/dpf.rs` and `dpf_vector.rs`; [DPF decision](docs/DPF_PIR_DECISION.md) | Not used by the runtime. Computational privacy that needs non-collusion. Seeds come from prio's internal RNG. No independent cryptographic review |
 | Azure Functions 2019 trace (A07, plan A1-A2) | Converter and one window run | `67808e6b3`, `3b869b7f3`, [run record](docs/AUTOSCALER_AZURE_20261226.md) | Hypothetical prices, assumed arrival times inside each minute. Window overloads the simulator, so no policy comparison |
 | Earlier plan steps closed in this series | Complete | P1 `8407f5072`, P2 `1e8463845`, P4 `22fe0700e`, W1-W3 `f38683642`, `8992c266b`, `417c31b78`, S1-S4 `f54bf84c5` to `b2b15b4c2`, O1-O3 `331da6f01` to `b78a61795`, M1 `2ea7f479d` | As recorded in each report |
 | Final validation at `cbf581fe1` | Passed | [IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md), section 2026-12-26 extension closure | Validates committed source only; documentation commits are outside the source digest |
 
 Deployment-dependent items (class c in [NEXT_STEPS.md](docs/NEXT_STEPS.md)) remain
-open with their missing resources. Two owner decisions remain: accept or reject
-the MPL-2.0 licence of `prio`, and whether to redesign the Azure window.
+open with their missing resources. One owner decision remains: whether to redesign the Azure window.
 
 ## User MVP and continuation artifacts
 
