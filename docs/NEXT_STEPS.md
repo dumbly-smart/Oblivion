@@ -22,15 +22,16 @@ The shared path is append-only while workers run. Snapshot files are mode
 0600, so cross-host workers need compatible effective UID mappings. Local
 filesystem tests do not verify NFS, SMB, FUSE, cross-host failures, or
 availability. A reusable local operator probe now creates distinct worker
-state directories, restarts the witness, checks a stateful commit, replay,
-second commit, and old replay, and writes versioned redacted JSON evidence.
+state directories, restarts the witness service thread, checks a stateful
+commit, replay, second commit, old replay, and two fail-closed snapshot fault
+cases, and writes versioned redacted JSON evidence.
 The full sequence passed on this host's `tmpfs`; the evidence explicitly says
 `same_host`. The clean-source run is retained in the
 [raw evidence bundle](../experiments/results/shared-snapshot-recovery-probe-20261226/).
 See [the probe guide](SHARED_SNAPSHOT_VALIDATION.md). Real NFS,
 SMB, FUSE, separate-host, network-partition, crash-durability, and storage-
 failure validation remains deployment-dependent and must be reported
-separately. The probe does not inject missing or corrupted shared objects.
+separately.
 
 The six-action probe now exercises bounded missing-object and tampered-object
 fixtures. In both cases a valid generation-2 object is also present in the

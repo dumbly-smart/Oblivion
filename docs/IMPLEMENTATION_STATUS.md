@@ -15,7 +15,7 @@ raw paths, credentials, payloads, handles, and process logs. See
 [the operator probe guide](SHARED_SNAPSHOT_VALIDATION.md).
 
 The complete probe passed against fresh local `tmpfs` roots. A clean-source
-run from the current probe revision is preserved in the
+run from `20c8ddeec` is preserved in the
 [raw evidence bundle](../experiments/results/shared-snapshot-recovery-probe-20261226/).
 The evidence says `same_host`; it does not demonstrate disk crash durability,
 NFS/SMB/FUSE behavior, separate hosts, cross-host UID mapping, network

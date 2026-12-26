@@ -6,17 +6,17 @@
         "generation_is_1": true,
         "one_snapshot": true
       },
-      "elapsed_us": 1110807,
+      "elapsed_us": 971342,
       "exit_code": 0,
       "generation": 1,
       "name": "worker_a_commit",
       "objects": [
         {
-          "basename": "snap-e675066307f4c96fc2a2a51e0a95565c.snapshot",
+          "basename": "snap-9404593f976eb8d612a2181725968b06.snapshot",
           "bytes": 5060,
           "gid": 1000,
           "mode": "0600",
-          "sha256": "1987e98aa8641877ed5486518d5677004a4119a881ab4d984e5fded9acb90702",
+          "sha256": "4c651f6aa6e6400e9b6e220119c7c5d64510dbe36b73b66c0f94dd14588a6fc9",
           "uid": 1000
         }
       ],
@@ -29,17 +29,17 @@
         "object_set_unchanged": true,
         "response_identical": true
       },
-      "elapsed_us": 1144931,
+      "elapsed_us": 970422,
       "exit_code": 0,
       "generation": 1,
       "name": "witness_restart_and_b_replay",
       "objects": [
         {
-          "basename": "snap-e675066307f4c96fc2a2a51e0a95565c.snapshot",
+          "basename": "snap-9404593f976eb8d612a2181725968b06.snapshot",
           "bytes": 5060,
           "gid": 1000,
           "mode": "0600",
-          "sha256": "1987e98aa8641877ed5486518d5677004a4119a881ab4d984e5fded9acb90702",
+          "sha256": "4c651f6aa6e6400e9b6e220119c7c5d64510dbe36b73b66c0f94dd14588a6fc9",
           "uid": 1000
         }
       ],
@@ -52,25 +52,25 @@
         "generation_is_2": true,
         "two_snapshots_retained": true
       },
-      "elapsed_us": 1310628,
+      "elapsed_us": 1302540,
       "exit_code": 0,
       "generation": 2,
       "name": "worker_b_commit",
       "objects": [
         {
-          "basename": "snap-736eb6ba66ad1049707b149080d9fc8f.snapshot",
+          "basename": "snap-8e7ced9e623a809ebedd7eb4de74ff3d.snapshot",
           "bytes": 5060,
           "gid": 1000,
           "mode": "0600",
-          "sha256": "0ca82e21ed462d07cdb19f96798d818da1748a1dcf6c7da5930d24245c94cae7",
+          "sha256": "756e14314929fda450d970a8b0ac2f4e84834471b90d84593dfe6519e17a0216",
           "uid": 1000
         },
         {
-          "basename": "snap-e675066307f4c96fc2a2a51e0a95565c.snapshot",
+          "basename": "snap-9404593f976eb8d612a2181725968b06.snapshot",
           "bytes": 5060,
           "gid": 1000,
           "mode": "0600",
-          "sha256": "1987e98aa8641877ed5486518d5677004a4119a881ab4d984e5fded9acb90702",
+          "sha256": "4c651f6aa6e6400e9b6e220119c7c5d64510dbe36b73b66c0f94dd14588a6fc9",
           "uid": 1000
         }
       ],
@@ -83,30 +83,70 @@
         "response_identical": true,
         "two_snapshots_retained": true
       },
-      "elapsed_us": 1032019,
+      "elapsed_us": 1244077,
       "exit_code": 0,
       "generation": 2,
       "name": "a_replay_after_b_advance",
       "objects": [
         {
-          "basename": "snap-736eb6ba66ad1049707b149080d9fc8f.snapshot",
+          "basename": "snap-8e7ced9e623a809ebedd7eb4de74ff3d.snapshot",
           "bytes": 5060,
           "gid": 1000,
           "mode": "0600",
-          "sha256": "0ca82e21ed462d07cdb19f96798d818da1748a1dcf6c7da5930d24245c94cae7",
+          "sha256": "756e14314929fda450d970a8b0ac2f4e84834471b90d84593dfe6519e17a0216",
           "uid": 1000
         },
         {
-          "basename": "snap-e675066307f4c96fc2a2a51e0a95565c.snapshot",
+          "basename": "snap-9404593f976eb8d612a2181725968b06.snapshot",
           "bytes": 5060,
           "gid": 1000,
           "mode": "0600",
-          "sha256": "1987e98aa8641877ed5486518d5677004a4119a881ab4d984e5fded9acb90702",
+          "sha256": "4c651f6aa6e6400e9b6e220119c7c5d64510dbe36b73b66c0f94dd14588a6fc9",
           "uid": 1000
         }
       ],
       "ready": true,
       "worker": "a2"
+    },
+    {
+      "assertions": {
+        "checkpoint_generation_and_secret_unchanged": true,
+        "expected_failure_cause": true,
+        "healthy_replay_succeeded": true,
+        "no_ready_byte": true,
+        "nonzero_normal_exit": true,
+        "original_objects_and_counter_unchanged": true,
+        "receipts_unchanged_and_fresh_token_absent": true
+      },
+      "cause": "missing_snapshot",
+      "elapsed_us": 1979813,
+      "expected_fail_closed_startup": true,
+      "name": "missing_current_snapshot_fail_closed",
+      "process": {
+        "kind": "exit_code",
+        "value": 1
+      },
+      "readiness": "eof_before_ready"
+    },
+    {
+      "assertions": {
+        "checkpoint_generation_and_secret_unchanged": true,
+        "expected_failure_cause": true,
+        "healthy_replay_succeeded": true,
+        "no_ready_byte": true,
+        "nonzero_normal_exit": true,
+        "original_objects_and_counter_unchanged": true,
+        "receipts_unchanged_and_fresh_token_absent": true
+      },
+      "cause": "snapshot_integrity_failure",
+      "elapsed_us": 1929617,
+      "expected_fail_closed_startup": true,
+      "name": "tampered_current_snapshot_fail_closed",
+      "process": {
+        "kind": "exit_code",
+        "value": 1
+      },
+      "readiness": "eof_before_ready"
     }
   ],
   "failure_code": null,
@@ -127,15 +167,15 @@
     "mount_id": "32"
   },
   "outcome": "passed",
-  "run_id": "probe-130710-1798264490987981569",
+  "run_id": "probe-216326-1798266034106991258",
   "schema_version": 1,
   "source": {
     "dirty": false,
-    "probe_sha256": "b4e848a07c898e6425010b7bd1d88cf795c88b8f9ea4b758e6a7554607aa90db",
-    "revision": "cdc7cce38a08eabcb8e78541c6bf387b40ca3ac8",
+    "probe_sha256": "8ba03d79bb60b7cc6cff1ab04dbc6bf35c94dffd1aa326f5eb1e1e2b37508572",
+    "revision": "20c8ddeecdf9e9fec44befda2963b034eedb26d4",
     "worker_sha256": "8c7fe0b319ca43f2a97b23c620aa5852c0e93aa974cb170971fbba12dd3cd446"
   },
-  "started_utc": 1798264490,
+  "started_utc": 1798266034,
   "topology": "same_host",
-  "witness_restart_kind": "same_database_and_key_process_restart"
+  "witness_restart_kind": "same_database_and_key_service_thread_restart"
 }
