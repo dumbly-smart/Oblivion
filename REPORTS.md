@@ -90,6 +90,8 @@ Earlier studies are retained as separate experiments; do not pool them without a
 
 The [implementation status](docs/IMPLEMENTATION_STATUS.md) explains which earlier runs have positive controls, which include possible weak signals, which had provenance limits, and which raw records were superseded. Read each preregistration and result together.
 
+Operation-type inference (reads versus writes) on the storage observer is reported in [ORAM_OPERATION_TYPE_20261226.md](docs/ORAM_OPERATION_TYPE_20261226.md). The positive control passed. Both direct and Path ORAM modes were inconclusive within this observer, workload and classifier. The first collection is superseded and kept in `experiments/results/oram-operation-type-20261226-superseded-run1/`.
+
 ## Autoscaling reports
 
 - [Autoscaler simulation](docs/AUTOSCALER.md) describes the policy/workload model and default comparisons.

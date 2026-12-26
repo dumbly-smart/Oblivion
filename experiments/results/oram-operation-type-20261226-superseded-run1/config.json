@@ -1,0 +1,323 @@
+{
+  "version": 1,
+  "study": "oram-operation-type-20261226",
+  "preregistration": "docs/ORAM_OPERATION_TYPE_PREREG_20261226.md",
+  "output_directory": "experiments/results/oram-operation-type-20261226",
+  "trials": 30,
+  "session_roles": [
+    "profile",
+    "target"
+  ],
+  "base_seed": 20270000,
+  "session_seed_rule": "base_seed + 2 * trial + role_index",
+  "profile_seeds": [
+    20270000,
+    20270002,
+    20270004,
+    20270006,
+    20270008,
+    20270010,
+    20270012,
+    20270014,
+    20270016,
+    20270018,
+    20270020,
+    20270022,
+    20270024,
+    20270026,
+    20270028,
+    20270030,
+    20270032,
+    20270034,
+    20270036,
+    20270038,
+    20270040,
+    20270042,
+    20270044,
+    20270046,
+    20270048,
+    20270050,
+    20270052,
+    20270054,
+    20270056,
+    20270058
+  ],
+  "target_seeds": [
+    20270001,
+    20270003,
+    20270005,
+    20270007,
+    20270009,
+    20270011,
+    20270013,
+    20270015,
+    20270017,
+    20270019,
+    20270021,
+    20270023,
+    20270025,
+    20270027,
+    20270029,
+    20270031,
+    20270033,
+    20270035,
+    20270037,
+    20270039,
+    20270041,
+    20270043,
+    20270045,
+    20270047,
+    20270049,
+    20270051,
+    20270053,
+    20270055,
+    20270057,
+    20270059
+  ],
+  "modes": [
+    {
+      "name": "leaky_operation",
+      "phase": "control",
+      "role": "positive_control",
+      "binary": "oram-control",
+      "status": "runnable"
+    },
+    {
+      "name": "encrypt_only",
+      "phase": "evaluated",
+      "role": "secondary",
+      "binary": "oram-control",
+      "status": "runnable"
+    },
+    {
+      "name": "path_oram",
+      "phase": "evaluated",
+      "role": "primary",
+      "binary": "oram-measure",
+      "backend": "isolated_process",
+      "status": "runnable"
+    }
+  ],
+  "harness_run": {
+    "version": 1,
+    "blocks": 32,
+    "bucket_capacity": 4,
+    "block_bytes": 64,
+    "operations": 1024,
+    "warmup": 16,
+    "trials": 2,
+    "workload": "configured_distribution",
+    "address_distribution": {
+      "0": 0.03125,
+      "1": 0.03125,
+      "2": 0.03125,
+      "3": 0.03125,
+      "4": 0.03125,
+      "5": 0.03125,
+      "6": 0.03125,
+      "7": 0.03125,
+      "8": 0.03125,
+      "9": 0.03125,
+      "10": 0.03125,
+      "11": 0.03125,
+      "12": 0.03125,
+      "13": 0.03125,
+      "14": 0.03125,
+      "15": 0.03125,
+      "16": 0.03125,
+      "17": 0.03125,
+      "18": 0.03125,
+      "19": 0.03125,
+      "20": 0.03125,
+      "21": 0.03125,
+      "22": 0.03125,
+      "23": 0.03125,
+      "24": 0.03125,
+      "25": 0.03125,
+      "26": 0.03125,
+      "27": 0.03125,
+      "28": 0.03125,
+      "29": 0.03125,
+      "30": 0.03125,
+      "31": 0.03125
+    },
+    "address_persistence": 0.0,
+    "hot_addresses": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+    ],
+    "read_probability": 0.5,
+    "service_cpu_affinity": null
+  },
+  "harness_run_notes": {
+    "seed": "set per trial to the profile seed",
+    "backend": "add only for path_oram; oram-control rejects this key",
+    "hot_addresses": "required by the harness validator; unused by this study"
+  },
+  "geometry": {
+    "bucket_bytes": 316,
+    "path_buckets": 6,
+    "direct_buckets": 32,
+    "oram_buckets": 63
+  },
+  "label": {
+    "name": "logical_operation",
+    "read": 0,
+    "write": 1
+  },
+  "observer_schema": {
+    "event": [
+      "step",
+      "direction",
+      "bucket",
+      "bytes",
+      "service_ns"
+    ],
+    "event_timestamps_available": false,
+    "on_unexpected_key": "reject"
+  },
+  "event_shapes": {
+    "leaky_operation": [
+      "R",
+      "RW"
+    ],
+    "encrypt_only": [
+      "RW"
+    ],
+    "path_oram": [
+      "RRRRRRWWWWWW"
+    ]
+  },
+  "classifier": {
+    "name": "categorical_naive_bayes",
+    "fit_on": "profile",
+    "smoothing": 1,
+    "class_prior": "equal",
+    "tie_prediction": "read",
+    "arithmetic": "exact_integer",
+    "features": [
+      {
+        "name": "event_count",
+        "source": "events_per_access",
+        "categories": [
+          "1",
+          "2",
+          "12"
+        ],
+        "k": 3
+      },
+      {
+        "name": "terminal_bucket",
+        "source": "bucket_of_last_read_event",
+        "minimum": 0,
+        "maximum": 62,
+        "k": 63
+      },
+      {
+        "name": "recency",
+        "source": "steps_since_same_terminal_bucket",
+        "categories": [
+          "none",
+          "1",
+          "2-3",
+          "4-7",
+          "8-15",
+          "16-31",
+          "32-63",
+          "64+"
+        ],
+        "k": 8
+      },
+      {
+        "name": "read_time",
+        "source": "mean_service_ns_of_read_events",
+        "bins": "time_bin_edges_ns",
+        "k": 21
+      },
+      {
+        "name": "write_time",
+        "source": "mean_service_ns_of_write_events",
+        "bins": "time_bin_edges_ns",
+        "extra_category": "absent",
+        "k": 22
+      }
+    ],
+    "time_bin_edges_ns": [
+      20,
+      22,
+      24,
+      26,
+      28,
+      30,
+      33,
+      36,
+      40,
+      44,
+      48,
+      53,
+      58,
+      64,
+      72,
+      80,
+      96,
+      128,
+      192,
+      256
+    ],
+    "value_equal_to_edge": "upper_bin"
+  },
+  "metric": {
+    "primary": "balanced_accuracy",
+    "positive_class": "write",
+    "aggregate": "unweighted_trial_mean",
+    "chance": 0.5
+  },
+  "bootstrap": {
+    "unit": "trial",
+    "resamples": 5000,
+    "seed": 20270900,
+    "generator": "numpy.random.default_rng",
+    "interval": "percentile",
+    "quantiles": [
+      0.025,
+      0.975
+    ],
+    "quantile_method": "linear"
+  },
+  "control_gate": {
+    "mode": "leaky_operation",
+    "statistic": "bootstrap_lower_bound",
+    "minimum": 0.9,
+    "on_failure": "other_modes_not_evaluated"
+  },
+  "decision": {
+    "lower_bound_above_chance": "possible_signal_report_and_audit",
+    "contains_chance": "inconclusive",
+    "upper_bound_below_chance": "report_as_observed_do_not_reverse"
+  },
+  "near_chance_wording": "Inconclusive within this observer, workload and classifier. This is not evidence of indistinguishability.",
+  "required_tests": [
+    "rejects_truth_in_observer_input",
+    "refuses_to_overwrite_output",
+    "recovers_planted_signal",
+    "chance_on_shuffled_labels",
+    "leaky_control_reaches_1_0",
+    "hand_computed_example",
+    "failed_gate_stops_pipeline"
+  ],
+  "overwrite": "refuse"
+}

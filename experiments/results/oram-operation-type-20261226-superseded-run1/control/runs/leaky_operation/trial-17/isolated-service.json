@@ -1,0 +1,28 @@
+[
+  {
+    "backend": "leaky_operation",
+    "bucket_bytes": 316,
+    "controller_pid": 205177,
+    "events_per_access": 2,
+    "request_bytes": 325,
+    "response_bytes": 325,
+    "service_allowed_cpus": "0-23",
+    "service_cpu_affinity": null,
+    "timing_scope": "bucket-handler-only; excludes pipe wait, client crypto, request decoding, response encoding, and file output",
+    "trial": 0,
+    "worker_pid": 205178
+  },
+  {
+    "backend": "leaky_operation",
+    "bucket_bytes": 316,
+    "controller_pid": 205177,
+    "events_per_access": 2,
+    "request_bytes": 325,
+    "response_bytes": 325,
+    "service_allowed_cpus": "0-23",
+    "service_cpu_affinity": null,
+    "timing_scope": "bucket-handler-only; excludes pipe wait, client crypto, request decoding, response encoding, and file output",
+    "trial": 1,
+    "worker_pid": 205179
+  }
+]

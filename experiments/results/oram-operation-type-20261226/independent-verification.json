@@ -1,0 +1,9 @@
+{
+  "control_gate_ci_low": 1.0,
+  "evaluated_modes": [
+    "encrypt_only",
+    "path_oram"
+  ],
+  "failures": [],
+  "status": "verified"
+}
