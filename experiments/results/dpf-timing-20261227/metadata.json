@@ -1,0 +1,13 @@
+{
+  "allowed_cpus": "2",
+  "binary_sha256": "22777bac40e0ca70a986709cbfb55f2e1dc0f643eb793af8b63774267c6549b8",
+  "config_sha256": "51ca9c02e4f60d84985fca46bdf6c346417294ab28686d6d3240bb1502d5f212",
+  "git_head": "ce298e9739cc5362aacd459433996022ff080882",
+  "git_status_short_lines": 6,
+  "host_cpus": "24",
+  "load_1min_after": 2.83,
+  "load_1min_before": 2.93,
+  "protocol": "docs/DPF_TIMING_PROTOCOL_20261227.md",
+  "queries_collected": 2400,
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25) (Arch Linux rust 1:1.100.1-1)"
+}

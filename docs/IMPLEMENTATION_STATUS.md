@@ -2386,5 +2386,6 @@ Also run: `cargo build --locked --offline` in `research/pir_reference/naive`, ex
 The lock file of that workspace was regenerated in `904d648cf`. The change is
 additive, and `--locked` passes.
 
-Not measured: DPF timing (key generation, expansion, scan). No timing campaign has
-run. Not reviewed: no independent cryptographic review of the module has occurred.
+Timing: measured under the frozen protocol after this validation, at commit
+`ce298e973`; see [DPF_TIMING_RESULTS_20261227.md](DPF_TIMING_RESULTS_20261227.md).
+Not reviewed: no independent cryptographic review of the module has occurred.

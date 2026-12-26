@@ -251,9 +251,10 @@ Step results:
   to the unchanged `Database::answer`. Recovered records equal those from the XOR
   scheme. Keys never enter `secure` or `wire`.
 - **Step 6.** Message lengths match the table exactly, and DPF is smaller than the
-  basic query from N = 777. Timing was **not measured**: no separate key-generation,
-  expansion or scan timings have been reported, and no timing campaign has been
-  run.
+  basic query from N = 777. Timing has since been measured under a frozen protocol
+  (see [DPF_TIMING_RESULTS_20261227.md](DPF_TIMING_RESULTS_20261227.md)). At 1,000,000
+  records, expansion takes about 11 ms per server against 6.2 ms for the scan, and
+  key generation takes 8 µs against 259 µs for XOR.
 
 Review: an Opus read-only review returned APPROVE WITH CHANGES. Its findings were
 the lock file gap, the missing unit-vector checks at large sizes, the undocumented
@@ -261,5 +262,5 @@ party mapping, the byte-level-only corruption test, the RNG failure modes and th
 wording of "optional". The fix commit addresses each one. The review found no
 correctness or index-privacy defect.
 
-Still open: independent cryptographic review of this module, the timing campaign
-in step 6, and the owner's decision on the Azure window, which is separate.
+Still open: independent cryptographic review of this module. The owner's decision on
+the Azure window is separate.

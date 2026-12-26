@@ -22,7 +22,7 @@ library or opt-in are not used by the runtime.
 | Recursive position map | Done as a library, not used by the runtime or checkpoint recovery: authenticated tree `4476cd417`, measurements and oracle `309d741bb`, [RECURSIVE_ORAM_20261226.md](RECURSIVE_ORAM_20261226.md) | R1-R3 |
 | Partial-catalog inclusion proofs | Done as a library, not used by the runtime: `3a53fe3e4`, [REGISTRY.md](REGISTRY.md), tests in `crates/oblivion-registry/tests/inclusion.rs` | I1 |
 | Prewarmed instance pool | Done as an opt-in option, default 0. Refill fits the padded interval; no guest-window gain was measured: `bdba5f597`, [EXEC_READY_POOL_20261226.md](EXEC_READY_POOL_20261226.md) | K1 |
-| Two-server DPF PIR | Done as an opt-in library, not used by the runtime: `crates/oblivion-pir/src/dpf.rs` (`6c783a435`) on `prio` 0.18.1, licence accepted by the owner on 2026-12-27. Decision and steps: [DPF_PIR_DECISION.md](DPF_PIR_DECISION.md). Independent cryptographic review and a timing campaign are not done | F1 |
+| Two-server DPF PIR | Done as an opt-in library, not used by the runtime: `crates/oblivion-pir/src/dpf.rs` (`6c783a435`) on `prio` 0.18.1, licence accepted by the owner on 2026-12-27. Decision and steps: [DPF_PIR_DECISION.md](DPF_PIR_DECISION.md). Timing is measured ([DPF_TIMING_RESULTS_20261227.md](DPF_TIMING_RESULTS_20261227.md)); independent cryptographic review is not done | F1 |
 
 ### (b) Local experiment
 
