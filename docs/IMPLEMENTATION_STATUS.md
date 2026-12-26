@@ -2288,3 +2288,16 @@ exited 0 with all ten commands passing, including 316 Python tests and the
 million-operation ORAM test. The CLI verifier independently replayed the
 permanent bundle and exited 0. The result data commit is `d3ef2db06`; no
 matching hosted Actions run was listed.
+
+## 2026-12-26 full validation at source 40169a8f1
+
+`TMPDIR=/dev/shm OBLIVION_TEST_TEMP_ROOT=/dev/shm/oblivion-shared-snapshot-tests
+.venv/bin/python scripts/validate.py target/validation-20261226-baseline` exited 0.
+All ten recorded commands exited 0: `cargo fmt --all --check`; workspace
+Clippy with `-D warnings`; the serial workspace test suite (224 Rust tests
+passed, 0 failed, 1 ignored); the locked release build of workspace bins and
+examples; the GPL-free reference workspace fmt, Clippy, tests and release build
+(`research/oram_reference`); the Python discovery suite (316 tests, OK); and the
+million-operation ORAM oracle (`--ignored --exact`). The source digest was the
+same before and after the run. The validator's records are in the local
+`target/validation-20261226-baseline` directory, which is not committed.
