@@ -5,20 +5,31 @@
 The shared snapshot backend for remote invocation workers is implemented in
 `702e1c987` as an opt-in same-host filesystem prototype. A real mTLS worker
 commits an encrypted ORAM snapshot; replacement worker processes with distinct
-local state directories recover it after witness restart. Seven helper tests
-and all 25 server pipeline tests passed. The full serial workspace suite,
-warning-denied Clippy, formatting, and diff checks passed; one existing
-million-operation ORAM stress test remained intentionally ignored. See the
+local state directories recover it after witness restart. Fix `fa62f21a7`
+adds preflight rejection for nested/missing path overlaps and symlink aliases
+before directory creation or chmod. Nine helper tests cover the snapshot
+storage checks. After the fix, `oblivion-server` passed its complete suite:
+library 2, binary 18, `epoch_sweep` 4, and pipeline 25 tests. An isolated
+epoch failure under competing Dense VM load passed on retry, and the complete
+server suite then passed. Server Clippy passed after the fix. The full serial
+workspace suite, workspace Clippy, formatting, and diff checks passed for
+`702e1c987`; one existing million-operation ORAM stress test remained
+intentionally ignored. No post-fix full-workspace result is claimed. See the
 [implementation record](IMPLEMENTATION_STATUS.md) and
 [shared snapshot contract](REMOTE_SHARED_SNAPSHOTS.md).
 
 The shared path is append-only while workers run. Snapshot files are mode
 0600, so cross-host workers need compatible effective UID mappings. Local
 filesystem tests do not verify NFS, SMB, FUSE, cross-host failures, or
-availability. The next engineering task is deployment validation on the
-intended shared filesystem with separate worker hosts and identities, including
-durability under worker/witness/storage restart and mount failure. Record the
-filesystem and ownership model before making a multi-host support claim.
+availability. The next feasible engineering task is a reproducible deployment
+recovery harness. It should create two worker-local state directories, start
+and restart the witness and workers, exercise a stateful invocation and replay,
+and record filesystem type/mount details, effective UID and object ownership,
+snapshot names/sizes, exit status, and hashes in a machine-readable bundle.
+It should first reproduce the current same-host result and be runnable by an
+operator against a chosen mount. Real NFS, SMB, FUSE, separate-host, network
+partition, and storage-failure validation remains deployment-dependent and
+must be reported separately from the harness's local result.
 
 Witness replication, hardware anti-rollback, real TEE protection, SSE
 transaction composition, and arbitrary external effects remain separate

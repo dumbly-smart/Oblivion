@@ -41,7 +41,9 @@ remain visible. Workers leave shared objects append-only because the anchor
 lease does not fence filesystem deletion by a delayed process. Files are
 created mode 0600, so replacement workers need compatible effective UID
 ownership mapping. The tests do not establish NFS, SMB, FUSE or other
-cross-host filesystem semantics. See
+cross-host filesystem semantics. Startup rejects overlapping private and
+shared paths, including missing nested paths and symlink aliases, before
+directory creation or chmod. See
 [REMOTE_SHARED_SNAPSHOTS.md](REMOTE_SHARED_SNAPSHOTS.md) and
 [implementation status](IMPLEMENTATION_STATUS.md).
 

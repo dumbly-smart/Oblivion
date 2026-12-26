@@ -5,7 +5,10 @@
 Commit `702e1c987` adds opt-in shared snapshot recovery for the remote-mTLS
 runtime. Each worker retains a private local state/staging directory and uses
 an operator-provisioned absolute shared root with a pre-existing `slot-<slot>`
-directory. The worker publishes complete encrypted snapshots using a synced
+directory. Fix commit `fa62f21a7` moves private/shared path overlap validation
+ahead of directory creation and permission changes. The preflight resolves
+existing path prefixes and missing suffixes, then rejects nested overlap and
+symlink aliases before mutation. The worker publishes complete encrypted snapshots using a synced
 temporary file and no-replace hard link before the witness atomically commits
 the receipt and snapshot handle. A replacement worker reads the exact object
 named by the witness, copies it into private staging, and authenticates it
@@ -15,23 +18,29 @@ deletion. Published files use mode 0600, so replacement workers need compatible
 effective UID ownership mapping.
 
 The remote-mTLS integration exercised replacement worker processes with
-different worker-local state directories and a witness restart. Seven snapshot
+different worker-local state directories and a witness restart. Nine snapshot
 helper tests cover collision and idempotence, slot isolation, root and slot
-symlinks, object symlinks, modified/missing objects and private/shared path
-overlap. All 25 server pipeline tests passed.
+symlinks, object symlinks, modified/missing objects, private/shared path
+overlap, and rejection of missing nested paths and symlink aliases before
+directory mutation. The complete `oblivion-server` suite passed: library 2,
+binary 18, `epoch_sweep` 4, and pipeline 25 tests. One isolated epoch test
+failed under competing Dense VM load and passed on retry; the full server
+suite then passed. Server Clippy passed after the fix.
 
-The serial workspace command passed with all displayed suites green and one
-existing million-operation ORAM stress test intentionally ignored:
+Before the overlap-preflight fix, the full workspace suite passed for
+`702e1c987`, with all displayed suites green and one existing million-operation
+ORAM stress test intentionally ignored:
 
 ```sh
 TMPDIR=/dev/shm OBLIVION_TEST_TEMP_ROOT=/dev/shm/oblivion-shared-snapshot-tests \
   cargo test --locked --workspace -- --test-threads=1
 ```
 
-`TMPDIR=/dev/shm cargo clippy --locked --workspace --all-targets -- -D
-warnings`, `cargo fmt --all --check`, and `git diff --check` passed. These are
-same-host filesystem results; they do not validate NFS, SMB, FUSE, separate
-hosts, network partitions, or deployment high availability. The witness and
+Full workspace warning-denied Clippy, `cargo fmt --all --check`, and
+`git diff --check` passed for `702e1c987`; the fix commit has server-suite and
+server-Clippy evidence, not a new full-workspace run. These are same-host
+filesystem results; they do not validate NFS, SMB, FUSE, separate hosts,
+network partitions, or deployment high availability. The witness and
 its database/master key remain trusted and rollbackable. Storage observers can
 see object names, approximate sizes, and write times; storage can still delete
 objects and cause denial of service. Historical shared snapshots accumulate

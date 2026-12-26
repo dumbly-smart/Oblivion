@@ -222,7 +222,9 @@ The runtime supports an opt-in shared snapshot directory for replacement
 workers. The tested prototype recovers across worker processes with distinct
 local state directories on one host filesystem; it does not verify cross-host
 filesystem behavior. See [REMOTE_SHARED_SNAPSHOTS.md](REMOTE_SHARED_SNAPSHOTS.md)
-for configuration and deployment limits.
+for configuration and deployment limits. Startup rejects overlapping private
+and shared paths, including missing nested paths and symlink aliases, before
+creating directories or changing permissions.
 
 The runtime worker can use `TlsInvocationAnchor` to commit the signed
 invocation receipt and ORAM checkpoint handle in one witness transaction.

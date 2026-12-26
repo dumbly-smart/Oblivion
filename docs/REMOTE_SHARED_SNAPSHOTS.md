@@ -128,11 +128,19 @@ receipt/checkpoint transaction. See [remote writer leases](REMOTE_WRITER_LEASES.
 
 ## Verification record
 
-The implementation commit is `702e1c987`. Seven snapshot helper tests cover
-same-ID collision and idempotence, slot isolation, root and slot symlinks,
-object symlinks, tampered and missing objects, and private/shared path overlap.
-All 25 pipeline tests passed, including actual remote-mTLS replacement-worker
-recovery using distinct worker-local state directories and a witness restart.
+The implementation commit is `702e1c987`; overlap-preflight fix commit
+`fa62f21a7` rejects nested private/shared paths and symlink aliases before
+creating or chmodding directories. Nine snapshot helper tests cover same-ID
+collision and idempotence, slot isolation, root and slot symlinks, object
+symlinks, tampered and missing objects, overlap, and preflight rejection of
+missing nested paths and symlink aliases. The full server suite passed after
+the fix: library 2, binary 18, `epoch_sweep` 4, and pipeline 25 tests. One
+isolated epoch test failed under competing Dense VM load, passed on retry, and
+the complete server suite then passed. Server Clippy passed after the fix.
+The full workspace test/Clippy, formatting, and diff checks passed for the
+implementation commit before the fix; no post-fix full-workspace run is
+claimed. The integration uses actual remote-mTLS replacement-worker recovery
+with distinct local state directories and a witness restart.
 
 The full command was:
 
