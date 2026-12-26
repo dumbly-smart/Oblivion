@@ -25,7 +25,9 @@ availability. A reusable local operator probe now creates distinct worker
 state directories, restarts the witness, checks a stateful commit, replay,
 second commit, and old replay, and writes versioned redacted JSON evidence.
 The full sequence passed on this host's `tmpfs`; the evidence explicitly says
-`same_host`. See [the probe guide](SHARED_SNAPSHOT_VALIDATION.md). Real NFS,
+`same_host`. The clean-source run is retained in the
+[raw evidence bundle](../experiments/results/shared-snapshot-recovery-probe-20261226/).
+See [the probe guide](SHARED_SNAPSHOT_VALIDATION.md). Real NFS,
 SMB, FUSE, separate-host, network-partition, crash-durability, and storage-
 failure validation remains deployment-dependent and must be reported
 separately. The probe does not inject missing or corrupted shared objects.

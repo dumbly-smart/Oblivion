@@ -13,9 +13,12 @@ read and checked. The evidence schema is versioned JSON and omits raw paths,
 credentials, payloads, handles, and process logs. See
 [the operator probe guide](SHARED_SNAPSHOT_VALIDATION.md).
 
-The complete probe passed once against fresh local `tmpfs` roots. Its four
-reported actions had exit code 0; snapshot objects were 5,060 bytes with mode
-0600 and the observed effective UID/GID. This is same-host tmpfs evidence only.
+The complete probe passed against fresh local `tmpfs` roots. A clean-source
+run from `cdc7cce38a08eabcb8e78541c6bf387b40ca3ac8` is preserved in the
+[raw evidence bundle](../experiments/results/shared-snapshot-recovery-probe-20261226/).
+Its four reported actions had exit code 0; snapshot objects were 5,060 bytes
+with mode 0600 and the observed effective UID/GID. This is same-host tmpfs
+evidence only.
 It does not demonstrate disk crash durability, NFS/SMB/FUSE behavior, separate
 hosts, UID mapping between hosts, network partitions, storage failure
 injection, or high availability. The first run failed after the replay stage
