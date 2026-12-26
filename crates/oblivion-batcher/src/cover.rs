@@ -208,3 +208,110 @@ pub(crate) fn directional_sums(weights: &[u64], e: u128) -> (u128, u128) {
     }
     (d_a, d_b)
 }
+
+/// Slot value reserved for cover frames. It lies outside the enrolled range of at most
+/// 1024 slots, so no cover frame can collide with a participant.
+pub const COVER_SLOT: u32 = u32::MAX;
+
+/// Output of one noised epoch.
+///
+/// Only `public_count` is meant for the untrusted observer. `trusted_envelopes`
+/// are for the trusted downstream component, which must never release them in
+/// order or with their slot headers. `private_real_count` is never released.
+pub struct NoisedBatch {
+    pub epoch: u64,
+    /// Released value: real submissions plus cover, `real + X`.
+    pub public_count: u64,
+    /// Equal-length envelopes in shuffled order. Trusted downstream only.
+    pub trusted_envelopes: Vec<crate::Envelope>,
+    /// Real submissions this epoch. Trusted only.
+    pub private_real_count: u64,
+}
+
+/// Epoch batcher whose emitted count carries discrete cover noise.
+///
+/// The queue shape and submission rules match `EpochBatcher`. Each enrolled slot
+/// contributes at most one real frame per epoch. Empty slots are not padded to a
+/// fixed size. Instead the batch holds `real + X` frames, where `X` comes from
+/// `DpCoverSampler`. There is no backlog. The privacy claim covers only the released
+/// count under the adjacency in docs/DP_COVER_DESIGN.md. It does not cover ingress
+/// participation, timing or the trusted downstream.
+pub struct NoisedBatcher {
+    cover: DpCoverSampler,
+    period: std::time::Duration,
+    deadline: std::time::Instant,
+    epoch: u64,
+    pending: Vec<Option<crate::Envelope>>,
+}
+
+impl NoisedBatcher {
+    pub fn new(
+        slots: usize,
+        period: std::time::Duration,
+        start: std::time::Instant,
+        cover: DpCoverSampler,
+    ) -> Result<Self, Error> {
+        if !(1..=1024).contains(&slots)
+            || period < std::time::Duration::from_millis(2)
+            || period > std::time::Duration::from_secs(60)
+        {
+            return Err(Error::Configuration);
+        }
+        Ok(Self {
+            cover,
+            period,
+            deadline: start.checked_add(period).ok_or(Error::Configuration)?,
+            epoch: 0,
+            pending: vec![None; slots],
+        })
+    }
+
+    pub fn submit(&mut self, frame: crate::Envelope) -> Result<(), Error> {
+        if frame.kind() != 1 || frame.epoch() != self.epoch {
+            return Err(Error::Epoch);
+        }
+        let slot = self
+            .pending
+            .get_mut(frame.slot() as usize)
+            .ok_or(Error::Epoch)?;
+        if slot.is_some() {
+            return Err(Error::Duplicate);
+        }
+        *slot = Some(frame);
+        Ok(())
+    }
+
+    pub fn emit(&mut self, now: std::time::Instant) -> Result<NoisedBatch, Error> {
+        if now < self.deadline {
+            return Err(Error::Early);
+        }
+        let next_epoch = self.epoch.checked_add(1).ok_or(Error::Exhausted)?;
+        let next_deadline = self
+            .deadline
+            .checked_add(self.period)
+            .ok_or(Error::Exhausted)?;
+        // Draw the cover count before touching the queue, so randomness failure
+        // keeps the pending frames for an explicit retry.
+        let cover_count = self.cover.sample()?;
+        let mut envelopes: Vec<crate::Envelope> = Vec::new();
+        let mut real: u64 = 0;
+        for frame in self.pending.iter().flatten() {
+            envelopes.push(frame.clone());
+            real += 1;
+        }
+        for _ in 0..cover_count {
+            envelopes.push(crate::Envelope::cover(self.epoch, COVER_SLOT)?);
+        }
+        rand::seq::SliceRandom::shuffle(envelopes.as_mut_slice(), &mut OsRng);
+        let batch = NoisedBatch {
+            epoch: self.epoch,
+            public_count: real + u64::from(cover_count),
+            trusted_envelopes: envelopes,
+            private_real_count: real,
+        };
+        self.pending.fill(None);
+        self.epoch = next_epoch;
+        self.deadline = next_deadline;
+        Ok(batch)
+    }
+}

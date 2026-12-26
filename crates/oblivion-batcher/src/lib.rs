@@ -4,7 +4,7 @@
 //! processing in the trusted downstream pipeline; this queue cannot ensure that.
 mod cover;
 mod envelope;
-pub use cover::{Composed, DpCoverSampler, MAX_SHIFT};
+pub use cover::{COVER_SLOT, Composed, DpCoverSampler, MAX_SHIFT, NoisedBatch, NoisedBatcher};
 pub use envelope::{ENVELOPE_BYTES, Endpoint, Envelope, PAYLOAD_BYTES};
 use std::time::{Duration, Instant};
 

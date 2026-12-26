@@ -196,3 +196,85 @@ fn samples_stay_in_range_and_have_mean_near_the_shift() {
     let mean = total as f64 / 2000.0;
     assert!((mean - 15.0).abs() < 0.5, "mean {mean}");
 }
+
+mod noised {
+    use super::*;
+    use oblivion_batcher::{ENVELOPE_BYTES, Endpoint, Error, NoisedBatcher, PAYLOAD_BYTES};
+    use std::time::{Duration, Instant};
+
+    fn batcher(slots: usize, start: Instant) -> NoisedBatcher {
+        let cover = DpCoverSampler::new(1, 1, 15).unwrap();
+        NoisedBatcher::new(slots, Duration::from_millis(10), start, cover).unwrap()
+    }
+
+    #[test]
+    fn every_real_frame_appears_exactly_once_and_counts_match() {
+        let start = Instant::now();
+        let mut batcher = batcher(4, start);
+        let mut frames = Vec::new();
+        for slot in 0..4_u32 {
+            let (mut client, _executor) = Endpoint::provision(slot).unwrap();
+            let frame = client.send(0, &[slot as u8; PAYLOAD_BYTES]).unwrap();
+            frames.push(frame.as_bytes().to_vec());
+            batcher.submit(frame).unwrap();
+        }
+        let batch = batcher.emit(start + Duration::from_millis(10)).unwrap();
+        assert_eq!(batch.private_real_count, 4);
+        assert_eq!(batch.trusted_envelopes.len() as u64, batch.public_count);
+        let cover = batch.public_count - batch.private_real_count;
+        assert!(cover <= 30, "cover {cover} outside 0..=2s");
+        for frame in &frames {
+            let count = batch
+                .trusted_envelopes
+                .iter()
+                .filter(|e| e.as_bytes().as_slice() == frame.as_slice())
+                .count();
+            assert_eq!(count, 1);
+        }
+        for envelope in &batch.trusted_envelopes {
+            assert_eq!(envelope.as_bytes().len(), ENVELOPE_BYTES);
+        }
+    }
+
+    #[test]
+    fn duplicate_submission_is_rejected() {
+        let start = Instant::now();
+        let mut batcher = batcher(2, start);
+        // A single client refuses to send twice in one epoch, so the duplicate comes
+        // from a second endpoint that claims the same slot.
+        let (mut client, _executor) = Endpoint::provision(0).unwrap();
+        let (mut other, _other_executor) = Endpoint::provision(0).unwrap();
+        let first = client.send(0, &[1; PAYLOAD_BYTES]).unwrap();
+        let second = other.send(0, &[2; PAYLOAD_BYTES]).unwrap();
+        batcher.submit(first).unwrap();
+        assert!(matches!(batcher.submit(second), Err(Error::Duplicate)));
+    }
+
+    #[test]
+    fn no_backlog_and_empty_epochs_still_emit_cover() {
+        let start = Instant::now();
+        let mut batcher = batcher(2, start);
+        let (mut client, _executor) = Endpoint::provision(0).unwrap();
+        batcher
+            .submit(client.send(0, &[9; PAYLOAD_BYTES]).unwrap())
+            .unwrap();
+        let first = batcher.emit(start + Duration::from_millis(10)).unwrap();
+        assert_eq!(first.private_real_count, 1);
+        let mut total_cover = 0_u64;
+        for epoch in 1..=20_u64 {
+            let at = start + Duration::from_millis(10 * (epoch + 1));
+            let batch = batcher.emit(at).unwrap();
+            assert_eq!(batch.epoch, epoch);
+            assert_eq!(batch.private_real_count, 0, "no real frame carried over");
+            total_cover += batch.public_count;
+        }
+        assert!(total_cover > 0, "empty epochs must still emit cover");
+    }
+
+    #[test]
+    fn early_emission_is_rejected() {
+        let start = Instant::now();
+        let mut batcher = batcher(1, start);
+        assert!(matches!(batcher.emit(start), Err(Error::Early)));
+    }
+}
