@@ -26,3 +26,7 @@ workspace = true
 [[example]]
 name = "pir-measure"
 path = "examples/measure.rs"
+
+[[example]]
+name = "dpf-measure"
+path = "examples/dpf_measure.rs"
