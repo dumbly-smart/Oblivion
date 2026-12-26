@@ -8,6 +8,12 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
 use std::fmt;
 
+mod inclusion;
+pub use inclusion::{
+    CatalogTree, InclusionProof, MAX_DEPTH, MAX_PROOF_BYTES, ROOT_BYTES, SignedCatalogRoot,
+    VerifiedRoot,
+};
+
 const MAGIC: &[u8; 8] = b"OBLREG01";
 const WIRE_VERSION: u16 = 1;
 const MANIFEST_HEADER: usize = 124;
@@ -27,6 +33,8 @@ pub enum Error {
     DuplicateFunctionId,
     #[error("registry has no records or exceeds the configured record bound")]
     RecordCount,
+    #[error("registry inclusion proof does not match the signed root")]
+    Inclusion,
     #[error("registry version is not newer than the trusted version")]
     Rollback,
     #[error("registry catalog equivocated at an already anchored version")]
