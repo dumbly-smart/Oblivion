@@ -30,8 +30,28 @@ TMPDIR=/dev/shm OBLIVION_TEST_TEMP_ROOT=/dev/shm/oblivion-shared-snapshot-tests 
   cargo test --locked -p oblivion-server -- --test-threads=1
 ```
 
-This is a transient timing-sensitive miss with a subsequent passing rerun,
-not evidence of a fixed timing bound. The full workspace suite was not run.
+This is a transient timing-sensitive miss with subsequent passing reruns,
+not evidence of a fixed timing bound. One full workspace attempt hit the same
+epoch deadline once; the failing test passed alone and a second full workspace
+run passed. The successful command was:
+
+```sh
+TMPDIR=/dev/shm OBLIVION_TEST_TEMP_ROOT=/dev/shm/oblivion-shared-snapshot-tests \
+  cargo test --locked --workspace -- --test-threads=1
+```
+
+That run passed all displayed workspace tests. The existing million-operation
+ORAM stress test remained intentionally ignored in debug mode, then passed
+separately in release mode in 112.79 seconds:
+
+```sh
+TMPDIR=/dev/shm cargo test --locked --release -p oblivion-store --test oracle \
+  million_operation_oracle -- --exact --ignored --test-threads=1
+```
+
+Formatting and workspace-wide warning-denied Clippy also passed. These results
+are local software evidence; they do not validate remote filesystems,
+independent hosts, power-loss durability, or TEE guarantees.
 
 These process tests prove only that an idle witness can be killed after an
 acknowledged commit, another process can reopen the same local database, and

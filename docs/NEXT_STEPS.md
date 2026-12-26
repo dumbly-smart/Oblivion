@@ -57,11 +57,15 @@ Record UID mapping, mount behavior, failure handling, and crash durability
 separately. Local filesystem evidence cannot substitute for those deployment
 checks.
 
-One earlier serial server run missed the `sse_metadata_discovery_precedes_real_mixed_invocation`
-100 ms execution deadline by 4–12 ms. A standalone rerun and a second complete
-serial server suite passed. Keep the timing sensitivity documented; the
-passing rerun does not establish a fixed upper bound. Focused probe tests,
-formatting, and server Clippy pass. The full workspace suite was not rerun.
+One full workspace attempt missed the `original_demo_defaults_remain_eight_epochs_and_150ms_per_client`
+deadline; its isolated rerun passed. A second full serial workspace run passed
+all displayed tests, with the million-operation ORAM stress test intentionally
+ignored in debug mode. That 1,000,000-operation ORAM oracle then passed in
+release mode (112.79 seconds), and workspace-wide Clippy and formatting passed.
+An earlier server-only attempt also missed a 100 ms pipeline deadline once,
+followed by a passing isolated test and a passing server suite. Preserve the
+observed deadline sensitivity; passing reruns do not establish fixed timing
+bounds.
 
 Witness replication, hardware anti-rollback, real TEE protection, SSE
 transaction composition, and arbitrary external effects remain separate
