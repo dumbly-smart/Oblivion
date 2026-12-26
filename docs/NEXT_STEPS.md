@@ -57,13 +57,14 @@ Record UID mapping, mount behavior, failure handling, and crash durability
 separately. Local filesystem evidence cannot substitute for those deployment
 checks.
 
-The `test-failpoints` feature now covers both local worker SIGKILL after local
-snapshot publication and remote mTLS/shared-snapshot controlled abort before
-the witness commit. The remote check proves the shared orphan remains
-unreferenced, prior receipts and generation remain intact, and retry plus
-replay advance once. It does not simulate abrupt remote worker death at the
-barrier; that path retains the 30-second lease expiry. Real mount, separate
-host, power-loss, and storage-server claims still require external deployment
+The `test-failpoints` feature now covers worker SIGKILL after local snapshot
+publication and after remote mTLS/shared-snapshot publication. The remote test
+checks that the shared orphan remains unreferenced, prior receipts and
+generation remain intact, takeover is rejected during the persisted lease,
+and retry plus replay advance once after lease expiry. It uses one process
+witness and one local filesystem. Remote witness-process restart at this
+exact commit boundary, real mount, separate-host, power-loss, and storage-
+server claims still require further testing or external deployment
 facilities.
 
 One full workspace attempt missed the `original_demo_defaults_remain_eight_epochs_and_150ms_per_client`

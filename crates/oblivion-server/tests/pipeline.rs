@@ -1339,6 +1339,7 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
     #[cfg(feature = "test-failpoints")]
     {
         use std::os::unix::net::UnixListener;
+        use std::os::unix::process::ExitStatusExt;
         use std::time::Instant;
 
         let mut interrupted_payload = first_payload;
@@ -1430,17 +1431,43 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
         barrier.read_exact(&mut event).unwrap();
         assert_eq!(&event, b"OBPP\x01");
         assert_eq!(snapshots(), 3, "published generation-3 object is present");
-        barrier.write_all(&[0]).unwrap();
-        barrier.flush().unwrap();
         drop(barrier);
-        drop(interrupted_input);
+        interrupted_worker.kill().unwrap();
         let interrupted_status = interrupted_worker.wait().unwrap();
-        assert!(!interrupted_status.success());
-        assert!(
-            fs::read_to_string(&stderr_path)
-                .unwrap_or_default()
-                .contains("test failpoint aborted after snapshot publication")
+        assert_eq!(interrupted_status.signal(), Some(9));
+        drop(interrupted_input);
+
+        let immediate_takeover = TlsInvocationAnchor::new(
+            second_address,
+            "localhost",
+            "server-state-v1",
+            mtls_client_config_from_pem(&ca_path, &client_cert_path, &client_key_path).unwrap(),
+            PAYLOAD_BYTES,
         );
+        assert!(matches!(
+            immediate_takeover,
+            Err(oblivion_anchor::Error::WriterLeaseAlreadyActive)
+        ));
+        let expiry_started = Instant::now();
+        let recovery_holder = loop {
+            match TlsInvocationAnchor::new(
+                second_address,
+                "localhost",
+                "server-state-v1",
+                mtls_client_config_from_pem(&ca_path, &client_cert_path, &client_key_path).unwrap(),
+                PAYLOAD_BYTES,
+            ) {
+                Ok(holder) => break holder,
+                Err(oblivion_anchor::Error::WriterLeaseAlreadyActive)
+                    if expiry_started.elapsed() < std::time::Duration::from_secs(40) =>
+                {
+                    thread::sleep(std::time::Duration::from_millis(250));
+                }
+                Err(error) => panic!("writer lease recovery failed: {error}"),
+            }
+        };
+        assert!(expiry_started.elapsed() >= std::time::Duration::from_secs(25));
+        drop(recovery_holder);
 
         let mut unchanged_anchor = invocation_client(second_address);
         assert_eq!(
