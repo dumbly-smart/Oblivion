@@ -28,3 +28,7 @@ path = "examples/measure.rs"
 [[example]]
 name = "oram-control"
 path = "examples/control_measure.rs"
+
+[[example]]
+name = "recursive-measure"
+path = "examples/recursive_measure.rs"
