@@ -132,9 +132,13 @@ A successful run proves only that this sequence worked for the observed
 single-host filesystem, local process boundary, and recorded binaries. The
 SIGKILL occurs only after the generation-2 commit is acknowledged and the
 witness is idle; the kernel, filesystem, and storage cache remain alive. This
-tests process death followed by SQLite reopen, not an in-flight transaction,
-power loss, storage failure, active-lease takeover, or crash durability. A
-`tmpfs` result is not
+tests process death followed by SQLite reopen, not an in-flight SQLite
+transaction or a witness restart while a worker is paused after snapshot
+publication and before anchor commit. The schema-3 lease scenario separately
+checks that a persisted lease blocks immediate takeover and permits takeover
+after expiry, but it does not combine that lease sequence with the paused
+commit-window worker. Power loss, storage failure, and crash durability also
+remain untested. A `tmpfs` result is not
 evidence about disk persistence. A local directory is not evidence about NFS,
 SMB, FUSE, cross-host visibility, UID mapping, crash durability, network
 partitions, storage restart, or concurrent-host behavior.
