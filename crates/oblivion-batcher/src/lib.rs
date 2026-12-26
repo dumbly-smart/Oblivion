@@ -2,7 +2,9 @@
 //! The untrusted batcher has no payload keys. Public participation and cadence
 //! remain visible. Missing-client random cover must receive equivalent dummy
 //! processing in the trusted downstream pipeline; this queue cannot ensure that.
+mod cover;
 mod envelope;
+pub use cover::{Composed, DpCoverSampler, MAX_SHIFT};
 pub use envelope::{ENVELOPE_BYTES, Endpoint, Envelope, PAYLOAD_BYTES};
 use std::time::{Duration, Instant};
 
