@@ -67,6 +67,7 @@ fn large_domains_recover_first_last_and_block_boundary_records() {
         targets.dedup();
         for target in targets {
             let pair = DpfQueryPair::generate(count, target).unwrap();
+            assert_unit_vector(count, target, &pair.first, &pair.second);
             let a0 = answer(&database, &pair.first, 0).unwrap();
             let a1 = answer(&database, &pair.second, 1).unwrap();
             assert_eq!(recover(&a0, &a1).unwrap(), rows[target]);
@@ -83,6 +84,8 @@ fn rejects_invalid_geometry_index_and_party_with_typed_errors() {
     ));
     assert!(matches!(DpfQueryPair::generate(10, 10), Err(Error::Index)));
     assert!(matches!(query_len(0), Err(Error::Database)));
+    assert!(matches!(query_len(MAX_RECORDS + 1), Err(Error::Database)));
+    assert!(matches!(selector_mask(&[], 0, 0), Err(Error::Database)));
 
     let pair = DpfQueryPair::generate(10, 3).unwrap();
     assert!(matches!(
@@ -158,14 +161,38 @@ fn malformed_messages_are_rejected_without_panicking() {
 }
 
 #[test]
-fn corrupted_keys_of_the_right_length_do_not_panic() {
-    // A single flipped bit cannot be recognised by one server. The test checks only
-    // that evaluation never panics. Detection comes from authenticated transport
-    // and pins on recovered records, not from this function.
-    let pair = DpfQueryPair::generate(1_024, 300).unwrap();
-    for position in 0..pair.first.len() {
-        let mut corrupted = pair.first.clone();
-        corrupted[position] ^= 0xff;
-        let _ = selector_mask(&corrupted, 1_024, 0);
+fn swapped_parties_do_not_expand_to_the_unit_vector() {
+    // Pins the mapping: `first` belongs to party 0 and `second` to party 1. With the
+    // keys swapped, the XOR is not the unit vector for any target.
+    let count = 1_024;
+    for target in 0..count {
+        let pair = DpfQueryPair::generate(count, target).unwrap();
+        let m0 = selector_mask(&pair.second, count, 0).unwrap();
+        let m1 = selector_mask(&pair.first, count, 1).unwrap();
+        let combined: Vec<u8> = m0.iter().zip(&m1).map(|(a, b)| a ^ b).collect();
+        let mut unit = vec![0u8; count.div_ceil(8)];
+        unit[target / 8] |= 1 << (target % 8);
+        assert_ne!(combined, unit, "target {target}");
+    }
+}
+
+#[test]
+fn every_single_bit_flip_either_expands_or_is_rejected_without_panicking() {
+    // One server cannot recognise a flipped bit of the right length. The test checks only
+    // that evaluation never panics. Detection comes from authenticated transport and
+    // pins on recovered records, not from this function.
+    let count = 1_024;
+    let pair = DpfQueryPair::generate(count, 300).unwrap();
+    for (message, party) in [(&pair.first, 0usize), (&pair.second, 1usize)] {
+        for position in 0..message.len() {
+            for bit in 0..8 {
+                let mut corrupted = message.clone();
+                corrupted[position] ^= 1 << bit;
+                match selector_mask(&corrupted, count, party) {
+                    Ok(mask) => assert_eq!(mask.len(), count.div_ceil(8)),
+                    Err(error) => assert!(matches!(error, Error::Shape | Error::Dpf)),
+                }
+            }
+        }
     }
 }

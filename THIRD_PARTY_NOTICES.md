@@ -6,8 +6,9 @@ legal advice.
 
 ## prio 0.18.1 (optional DPF backend)
 
-- Used by: `crates/oblivion-pir` (module `dpf`). It is an optional, opt-in library
-  backend. The runtime does not use it.
+- Used by: `crates/oblivion-pir` (module `dpf`). The DPF API is always compiled into
+  `oblivion-pir`, so `oblivion-server` and `oblivion-harness` also build `prio`. No
+  runtime path calls it.
 - Licence: Mozilla Public License 2.0 (MPL-2.0) for the crate's own files.
   `LICENSE-THIRD-PARTY` and `NOTICE` in the crate contain Apache-2.0 and MIT
   notices for parts of it.
@@ -26,6 +27,11 @@ legal advice.
   The same file appears in cfrg/draft-irtf-cfrg-vdaf at commit `e1d1e1c38`.
   It is shipped inside the `prio` crate. Whether the file carries its own licence
   header was not checked; it is treated as covered by the `prio` licence files.
+
+Randomness of prio's DPF generator: seeds come from `rand::rng()` (rand 0.10.5), which
+panics if the OS cannot seed it. It is not reseeded after a fork, so repeated seed
+material in a forked or cloned process could make its queries linkable. This was not
+tested. Query nonces come from the operating system.
 
 Transitive packages added by `prio` and its features are listed in `Cargo.lock`.
 The decision note reports them as permissively licensed. Those licences were

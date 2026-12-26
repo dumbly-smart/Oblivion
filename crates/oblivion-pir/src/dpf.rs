@@ -10,7 +10,10 @@
 //! Each server still scans every record, so database size, timing and dimensions are
 //! public. Keys are not authenticated and must not be sent over the unauthenticated
 //! `wire` protocol. The IDPF generator draws its seeds from `prio`'s internal
-//! `rand::rng()`, because its public API offers no way to supply `OsRng`.
+//! `rand::rng()`, because its public API offers no way to supply `OsRng`. That
+//! generator panics if the OS cannot seed it, and it is not reseeded after a fork.
+//! Repeated seed material in a forked or cloned process could make its queries
+//! linkable. This was not tested.
 //!
 //! Construction: `prio`'s incremental DPF (Boneh, Boyle, Corrigan-Gibbs, Gilboa, Ishai,
 //! ePrint 2021/017) evaluated at full depth with an empty inner value and a 16-byte
@@ -201,7 +204,8 @@ fn message(nonce: &[u8], seed: &Seed<SEED_BYTES>, public: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Secret-bearing query pair. Each message holds one server's key. The two keys
+/// Secret-bearing query pair. `first` must go to party 0 and `second` to party 1.
+/// Swapping them yields wrong selector masks, and no error is raised. The two keys
 /// together identify the index. There is no Debug implementation and no general
 /// serialization. Do not log either message.
 pub struct DpfQueryPair {
@@ -280,11 +284,11 @@ pub fn selector_mask(message: &[u8], count: usize, party: usize) -> Result<Vec<u
         let IdpfOutputShare::Leaf(XorBlock(bytes)) = output else {
             return Err(Error::Dpf);
         };
+        // Every block starts inside the mask: block < blocks and count > (blocks - 1) * 128,
+        // so (blocks - 1) * 16 < ceil(count / 8).
         let start = block * BLOCK_BYTES;
-        if start < mask_len {
-            let end = (start + BLOCK_BYTES).min(mask_len);
-            mask[start..end].copy_from_slice(&bytes[..end - start]);
-        }
+        let end = (start + BLOCK_BYTES).min(mask_len);
+        mask[start..end].copy_from_slice(&bytes[..end - start]);
     }
     Ok(mask)
 }
