@@ -138,7 +138,7 @@ All three jobs in [hosted run 39971009249](https://github.com/dumbly-smart/Obliv
 | B04 | Latency, goodput/dummy and integrated epoch/batch curves | Complete, bounded | 270 timer component trials establish random-phase E/2 queue delay; EP23 adds 360 genuine full-pipeline trials across participants 1/2, periods 200/400 ms and real ratios 0/50/100. Private-ready, arrival and reader-pipe boundaries are distinct. |
 | B05 | Presence/intersection inference under online/offline participation | Complete | B23 successful 30/30 control and fixed-rate-online recovery at both availability rates; always-participating eight-candidate counterfactual. Explicit semantic-beacon knowledge, independent tie seed, whole-trial Wilson intervals |
 | B06 | Active drop/delay/skip/duplicate robustness | Complete, bounded | FT23 repeats seven real assertion-bearing fault fixtures 30 times each: bootstrap/partial/EOF, duplicate/skipped/late epochs, tamper, lost PIR child and response backpressure. Failures remain visible; no general availability/exactly-once guarantee. |
-| B07 | DP-noised batching, epsilon/delta and composition | Extension | Explicit optional variant cut from selected fixed-rate prototype. No formal DP or composition guarantee is claimed. |
+| B07 | DP-noised batching, epsilon/delta and composition | Complete optional library mechanism; not the runtime default | `DpCoverSampler` and `NoisedBatcher` (`crates/oblivion-batcher/src/cover.rs`) use exact integer weights and an OS-random sampler. The public observer sees only the released count; `NoisedBatch` also carries the private real count for the trusted side. Exact per-epoch delta is computed for the stated adjacency. Composition over k epochs is assumed, not enforced. A trusted noiser is required; the batcher is untrusted. Measured in one controlled study ([DP_COVER_EVALUATION_20261226.md](DP_COVER_EVALUATION_20261226.md)); see [DP_COVER_DESIGN.md](DP_COVER_DESIGN.md). No independent review. |
 
 ## L6: Privacy-aware autoscaling (§7, week 12)
 
@@ -220,7 +220,7 @@ changes status by this classification.
 | O11 | a, c | Recursive map runtime integration and checkpoint format (a; library done, R1-R3); multi-host shared-writer state (c) |
 | P06 | a, c | Inclusion proofs (a, I1); rollback-resistant anchor and key custody (c) |
 | P07 | a, c | DPF decision only (a, F1); YPIR CPU and non-collusion in practice (c) |
-| B07 | a, b, c | DP cover (a, C1-C3), load-inference study (b, C4), reviewer (c) |
+| B07 | a, b, c | DP cover design, library and controlled study done (C1-C4); runtime integration with a trusted noiser and independent review (c) |
 | A06 | a, c | Ready-instance pool (a, K1); cloud capacity and cold start (c) |
 | A07 | b, c | Azure trace scenario (b; A1-A2 done, window overloads the simulator, redesign is a decision); real presence traces (c) |
 | A08 | a | Covered by the bounded-DP cover mechanism when it lands (C1-C3) |
