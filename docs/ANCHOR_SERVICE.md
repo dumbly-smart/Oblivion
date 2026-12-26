@@ -218,12 +218,11 @@ CAS result.
 
 ### Remote runtime invocation receipts
 
-The optional shared snapshot recovery extension is currently being
-implemented. Its intended worker environment and the shared-filesystem
-contract are documented in [REMOTE_SHARED_SNAPSHOTS.md](REMOTE_SHARED_SNAPSHOTS.md).
-Until [implementation status](IMPLEMENTATION_STATUS.md) records verification,
-this remains a design contract and must not be treated as supported deployment
-behavior.
+The runtime supports an opt-in shared snapshot directory for replacement
+workers. The tested prototype recovers across worker processes with distinct
+local state directories on one host filesystem; it does not verify cross-host
+filesystem behavior. See [REMOTE_SHARED_SNAPSHOTS.md](REMOTE_SHARED_SNAPSHOTS.md)
+for configuration and deployment limits.
 
 The runtime worker can use `TlsInvocationAnchor` to commit the signed
 invocation receipt and ORAM checkpoint handle in one witness transaction.
@@ -241,7 +240,8 @@ CA, worker certificate/key pair, and private-key file permissions.
 | `OBLIVION_INVOCATION_ANCHOR_MTLS_CA_PEM` | PEM trust roots for witness authentication. |
 | `OBLIVION_INVOCATION_ANCHOR_MTLS_CLIENT_CERT_PEM` | Worker certificate chain presented to the witness. |
 | `OBLIVION_INVOCATION_ANCHOR_MTLS_CLIENT_KEY_PEM` | Matching worker private key. |
-| `OBLIVION_ANCHOR_STATE_DIR` | Local durable snapshot directory, mode 0700; snapshot files are not replicated remotely. |
+| `OBLIVION_ANCHOR_STATE_DIR` | Local private durable state and checkpoint staging directory, mode 0700. |
+| `OBLIVION_SHARED_SNAPSHOT_DIR` | Optional absolute, pre-provisioned shared root. The existing non-symlink slot directory is `slot-<slot>`. |
 
 For example, a remote-only worker environment is configured as:
 
@@ -267,16 +267,21 @@ certificate exactly this invocation slot; catalog activation uses its own
 separate `OBLIVION_REGISTRY_ANCHOR_MTLS_*` configuration block.
 
 Every valid request uses `load` followed by `finish`, whether or not a receipt
-exists. A miss runs the function, writes a new local encrypted snapshot, then
-atomically commits its handle and fixed response. A hit executes the reserved
+exists. A miss runs the function, writes a new encrypted snapshot locally,
+and, when `OBLIVION_SHARED_SNAPSHOT_DIR` is set, publishes an immutable copy
+to the shared per-slot directory before atomically committing its handle and
+fixed response. Shared snapshot files use mode 0600, so replacement workers
+need compatible effective UID ownership on the shared filesystem. A hit executes the reserved
 cover function, copies the stored response and idempotently calls `finish`
 with the currently loaded checkpoint; it does not create a snapshot or advance
 the checkpoint. If the receipt is older than the current checkpoint, duplicate
 finish returns that exact old receipt while leaving the current generation
 unchanged. After a possibly lost finish reply, the client sends an exact
 response `confirm`; it does not automatically retry the mutation. Startup
-loads the current witness checkpoint and restores its local snapshot before
-readiness. The worker fails closed on missing/corrupt snapshots, certificate
+loads the current witness checkpoint and restores the exact named snapshot
+before readiness. Without a shared root, it uses the worker-local snapshot
+directory; with a shared root, it copies the exact shared object into private
+local staging and authenticates it before restore. The worker fails closed on missing/corrupt snapshots, certificate
 or policy errors, unavailable witness, request conflicts and unresolved
 indeterminate commits.
 
@@ -290,8 +295,10 @@ and worker restarts. The witness stores no snapshot bytes and supplies no
 host failover. Remote invocation and checkpoint adapters acquire one expiring
 writer lease per slot and attach its fencing token to state-changing writes.
 The witness checks that token atomically with checkpoint and receipt
-publication, rejecting superseded writers. This does not replicate worker-
-local snapshots or enable multi-host recovery. See
+publication, rejecting superseded writers. Shared storage is append-only while
+workers run because the lease does not fence filesystem deletion by a delayed
+process. Same-host filesystem tests passed; NFS, SMB, FUSE, and cross-host
+recovery remain unverified. See
 [REMOTE_WRITER_LEASES.md](REMOTE_WRITER_LEASES.md) for timing and clock
 assumptions. Local snapshot custody, witness
 database rollback, witness availability, client identity persistence and

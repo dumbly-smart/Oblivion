@@ -1,6 +1,30 @@
 # Optional research and deployment work
 
-## Current continuation (updated 2026-12-02)
+## Current continuation (updated 2026-12-26)
+
+The shared snapshot backend for remote invocation workers is implemented in
+`702e1c987` as an opt-in same-host filesystem prototype. A real mTLS worker
+commits an encrypted ORAM snapshot; replacement worker processes with distinct
+local state directories recover it after witness restart. Seven helper tests
+and all 25 server pipeline tests passed. The full serial workspace suite,
+warning-denied Clippy, formatting, and diff checks passed; one existing
+million-operation ORAM stress test remained intentionally ignored. See the
+[implementation record](IMPLEMENTATION_STATUS.md) and
+[shared snapshot contract](REMOTE_SHARED_SNAPSHOTS.md).
+
+The shared path is append-only while workers run. Snapshot files are mode
+0600, so cross-host workers need compatible effective UID mappings. Local
+filesystem tests do not verify NFS, SMB, FUSE, cross-host failures, or
+availability. The next engineering task is deployment validation on the
+intended shared filesystem with separate worker hosts and identities, including
+durability under worker/witness/storage restart and mount failure. Record the
+filesystem and ownership model before making a multi-host support claim.
+
+Witness replication, hardware anti-rollback, real TEE protection, SSE
+transaction composition, and arbitrary external effects remain separate
+hardware/deployment/research tasks.
+
+## Previous continuation (updated 2026-12-02)
 
 The selected-scope software is accepted. The requested independent ORAM
 leaf/timing replication is already represented by multiple preregistered

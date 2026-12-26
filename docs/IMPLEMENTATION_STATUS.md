@@ -1,5 +1,43 @@
 # Implementation and evidence status
 
+## 2026-12-26: shared snapshot recovery for remote invocation workers
+
+Commit `702e1c987` adds opt-in shared snapshot recovery for the remote-mTLS
+runtime. Each worker retains a private local state/staging directory and uses
+an operator-provisioned absolute shared root with a pre-existing `slot-<slot>`
+directory. The worker publishes complete encrypted snapshots using a synced
+temporary file and no-replace hard link before the witness atomically commits
+the receipt and snapshot handle. A replacement worker reads the exact object
+named by the witness, copies it into private staging, and authenticates it
+through the existing `PathOram::restore` checks. Shared objects are append-only
+while workers run because the witness lease cannot fence delayed filesystem
+deletion. Published files use mode 0600, so replacement workers need compatible
+effective UID ownership mapping.
+
+The remote-mTLS integration exercised replacement worker processes with
+different worker-local state directories and a witness restart. Seven snapshot
+helper tests cover collision and idempotence, slot isolation, root and slot
+symlinks, object symlinks, modified/missing objects and private/shared path
+overlap. All 25 server pipeline tests passed.
+
+The serial workspace command passed with all displayed suites green and one
+existing million-operation ORAM stress test intentionally ignored:
+
+```sh
+TMPDIR=/dev/shm OBLIVION_TEST_TEMP_ROOT=/dev/shm/oblivion-shared-snapshot-tests \
+  cargo test --locked --workspace -- --test-threads=1
+```
+
+`TMPDIR=/dev/shm cargo clippy --locked --workspace --all-targets -- -D
+warnings`, `cargo fmt --all --check`, and `git diff --check` passed. These are
+same-host filesystem results; they do not validate NFS, SMB, FUSE, separate
+hosts, network partitions, or deployment high availability. The witness and
+its database/master key remain trusted and rollbackable. Storage observers can
+see object names, approximate sizes, and write times; storage can still delete
+objects and cause denial of service. Historical shared snapshots accumulate
+until an offline maintenance window with all workers stopped and the current
+witness record checked. See [REMOTE_SHARED_SNAPSHOTS.md](REMOTE_SHARED_SNAPSHOTS.md).
+
 ## 2026-12-02: remote invocation/checkpoint writer fencing
 
 Implemented expiring per-slot writer leases for the remote

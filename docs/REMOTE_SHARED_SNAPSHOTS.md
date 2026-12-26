@@ -1,10 +1,9 @@
 # Shared snapshots for remote invocation workers
 
-**Status:** implementation is in progress. This document records the intended
-configuration and security contract. Check [implementation status](IMPLEMENTATION_STATUS.md)
-before attempting to enable the mode; the commands below describe the planned
-deployment shape and are not evidence that a particular shared filesystem has
-been validated.
+**Status:** implemented as an opt-in same-host filesystem prototype in commit
+`702e1c987`. Tests exercised replacement workers with distinct local state
+directories and a witness restart on the current host filesystem. This does
+not verify NFS, SMB, FUSE, or cross-host deployment behavior.
 
 ## Purpose
 
@@ -12,14 +11,14 @@ The remote mTLS witness stores the current ORAM checkpoint ID and its protected
 checkpoint handle. The worker stores the encrypted checkpoint bytes. With a
 worker-local snapshot directory, a replacement process can recover on the
 same host, but a process on another host cannot find those bytes. The optional
-shared-snapshot mode is intended to let replacement workers in one witness
-slot read and publish checkpoint objects through an operator-provided shared
-POSIX directory.
+shared-snapshot mode lets replacement workers in one witness slot read and
+publish checkpoint objects through an operator-provided shared POSIX
+directory.
 
 This mode does not replicate the witness database, make the witness highly
 available, or turn a Rust process into a hardware TEE.
 
-## Intended configuration
+## Configuration
 
 The worker keeps `OBLIVION_ANCHOR_STATE_DIR` local to its host. That directory
 contains private checkpoint staging files and must remain restricted to the
@@ -37,10 +36,13 @@ witness deployments at the same snapshot root.
 
 The operator must configure ownership and permissions so all authorized
 workers for the slot can read and publish files while unrelated identities
-cannot. The runtime must not change permissions on the operator's shared
-mount. Each worker's `OBLIVION_ANCHOR_STATE_DIR` remains separate and private.
+cannot. Published objects are created with mode 0600, so workers on different
+hosts need compatible effective UID ownership mapping; shared group membership
+alone does not grant access to these files. The runtime does not change
+permissions on the operator's shared mount. Each worker's
+`OBLIVION_ANCHOR_STATE_DIR` remains separate and private.
 
-The intended environment shape is:
+Example configuration:
 
 ```sh
 OBLIVION_ANCHOR_STATE_DIR=/var/lib/oblivion/worker-a \
@@ -54,13 +56,14 @@ OBLIVION_INVOCATION_ANCHOR_MTLS_CLIENT_KEY_PEM=/etc/oblivion/worker-key.pem \
 cargo run --locked -p oblivion-server -- executor-worker /var/lib/oblivion/run
 ```
 
-Use the command only after the implementation status says the mode is
-available. For a replacement worker, set a different local state directory
-while mounting the same shared root and using the same witness slot.
+For a replacement worker, set a different local state directory while
+mounting the same shared root and using the same witness slot. The example
+shows the configuration shape; the host-local integration tests do not verify
+the semantics of a network-mounted filesystem.
 
 ## Publication and recovery order
 
-The intended lifecycle is:
+The lifecycle is:
 
 1. The worker loads the latest checkpoint ID and handle from the witness.
 2. It selects exactly `<shared-root>/slot-<slot>/<snapshot-id>.snapshot`.
@@ -122,3 +125,28 @@ and Wasmtime are not TEEs; a host administrator can inspect worker memory and
 keys. Arbitrary external function side effects remain outside the atomic
 receipt/checkpoint transaction. See [remote writer leases](REMOTE_WRITER_LEASES.md),
 [the threat model](THREAT_MODEL.md), and [security assumptions](SECURITY_ASSUMPTIONS.md).
+
+## Verification record
+
+The implementation commit is `702e1c987`. Seven snapshot helper tests cover
+same-ID collision and idempotence, slot isolation, root and slot symlinks,
+object symlinks, tampered and missing objects, and private/shared path overlap.
+All 25 pipeline tests passed, including actual remote-mTLS replacement-worker
+recovery using distinct worker-local state directories and a witness restart.
+
+The full command was:
+
+```sh
+TMPDIR=/dev/shm OBLIVION_TEST_TEMP_ROOT=/dev/shm/oblivion-shared-snapshot-tests \
+  cargo test --locked --workspace -- --test-threads=1
+```
+
+All displayed suites passed; one existing million-operation ORAM stress test
+remained intentionally ignored. Full workspace warning-denied Clippy passed:
+
+```sh
+TMPDIR=/dev/shm cargo clippy --locked --workspace --all-targets -- -D warnings
+```
+
+Formatting and `git diff --check` also passed. These checks ran on the current
+host filesystem only.
