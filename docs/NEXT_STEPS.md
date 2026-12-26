@@ -72,6 +72,8 @@ deadline; its isolated rerun passed. A second full serial workspace run passed
 all displayed tests, with the million-operation ORAM stress test intentionally
 ignored in debug mode. That 1,000,000-operation ORAM oracle then passed in
 release mode (112.79 seconds), and workspace-wide Clippy and formatting passed.
+The hosted CI run for commit `4f81373b1` passed all four jobs, including
+failpoint tests, release stress, and the research analysis job.
 An earlier server-only attempt also missed a 100 ms pipeline deadline once,
 followed by a passing isolated test and a passing server suite. Preserve the
 observed deadline sensitivity; passing reruns do not establish fixed timing
