@@ -1,0 +1,38 @@
+{
+  "commit_note": "collection ran from bd5f73016, the commit that added the collector and analyzer",
+  "git_commit": "bd5f73016a7b9cf9a684d3ae99856f49c2b17022",
+  "note_clean": "git status was empty immediately after bd5f73016 and before collection. The verifier script was added afterwards and is recorded under sha256.",
+  "numpy": "2.5.4",
+  "platform": "Linux-6.18.68-1-lts-x86_64-with-glibc2.44",
+  "python": "3.14.10",
+  "sha256": {
+    "Cargo.lock": "b360e205d428cf320a87152522c5073a4e21602622e168c554366397ec52c4c9",
+    "analyzer": "5d4b42df4fe86d1a4e23f198468af0987d3649036feacc62ebc7ff39ce4ab542",
+    "collector_example": "dfb80f3ce0b81db7f32732f9b8dbb428cec5c8f07c58d22c6d52c04fd0196a3b",
+    "config": "8b8739321e6725fadc8cba1a18fa1b8941c58d32b63b1d0c6def91ea9db0cc36",
+    "prereg": "43d6680d1424b3bc1f6ddcc05c93977220e1e168421963715d5052b273b87a1c",
+    "release_binary": "cab5cb4e5dce58f1c9fe19e5e04b260980bfc99d638601e04bb04f3ed678d6fe",
+    "research/requirements.lock": "96ae8a67ace72ac83bd64fd059899def3dfe2cf230a9e712dd543a80b3837d2b",
+    "runner": "938f9093b669cbca347f8ffd02141c8fb78c69eb2f82c169932a80ae3096d00c",
+    "verifier": "bd99e1fb37bec2da34b64e0a4449035a86d24d0210c3cb60c6f30c66b9fcad5e"
+  },
+  "sse_crate_sources_sha256": {
+    "crates/oblivion-sse/examples/corpus.rs": "dd897370ee2e0c5369871fd9b495ac5a4c2d2a9573c3c681d5dce4bb719f7ad6",
+    "crates/oblivion-sse/examples/deletion_attack.rs": "dfb80f3ce0b81db7f32732f9b8dbb428cec5c8f07c58d22c6d52c04fd0196a3b",
+    "crates/oblivion-sse/examples/injection.rs": "8c20efa2b0b3d2f420ec65f995f157de3e727f20b0d702c8219c25f7cd0ed735",
+    "crates/oblivion-sse/examples/leakage.rs": "01aa31431c0ffc0352b7d0896df44b0ef607fa1bf08276f18890c6c1c6810a6a",
+    "crates/oblivion-sse/examples/measure.rs": "92ebc2bb63d49f6fbefacc8b21993354324274204d0a05e7778ce85cf2ff2d48",
+    "crates/oblivion-sse/src/anchor.rs": "6f748a78616d6f665332116975be60c44356968da5820e048c46cfdbf0d99a95",
+    "crates/oblivion-sse/src/bin/sse-journal-benchmark.rs": "8b1a0d0d8dc64acff018d2d822b1625fd729c908e653c194bccefab1a8195f63",
+    "crates/oblivion-sse/src/deletion.rs": "4e2d0f50a597fbbad9649205cbf92b721ca44681bbea8e5941edaef46123d29b",
+    "crates/oblivion-sse/src/journal.rs": "1435c42beb04d51077a96756d48a4f04a778cdfdf1230d6f65d7c6fc514237a6",
+    "crates/oblivion-sse/src/lib.rs": "0fa19c9d25309684e1e4e338b244ec947d93caa1076a3400659d1f03e7d68ae8",
+    "crates/oblivion-sse/src/tests.rs": "8bfe6a2e0ce8b68cc3a3b52dcae8e513f3b649442adbcaa09bc6f56075833bda",
+    "crates/oblivion-sse/tests/deletion.rs": "a8e5b838c88ca62e17da467e70b3b3be19e15ef9983fa9393e56b2fe1ae6e5aa",
+    "crates/oblivion-sse/tests/journal.rs": "a0ca73a08c908a22b5317d8c4f4869eb75ac19bff925d55bcba680e37970e4c7",
+    "crates/oblivion-sse/tests/journal_anchor_service.rs": "0681c4efcd4cd5ad1b11e794483523f953fccdfb455554ca89bf00edd4227dc0",
+    "crates/oblivion-sse/tests/remote_anchor.rs": "9fb12c2fe4cc345a27df6cfad88ccc4693af1c0c72a1fefb4cde73c91b163d4f"
+  },
+  "study": "sse-deletion-attack-20261226",
+  "tree_clean_at_collection": true
+}

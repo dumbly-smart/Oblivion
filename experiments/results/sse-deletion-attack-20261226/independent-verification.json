@@ -1,0 +1,25 @@
+{
+  "results": {
+    "leaky_control": {
+      "ci_high": 1.0,
+      "ci_low": 1.0,
+      "mean": 1.0
+    },
+    "protected_fixed_lag": {
+      "ci_high": 1.0,
+      "ci_low": 1.0,
+      "mean": 1.0
+    },
+    "protected_independent": {
+      "ci_high": 0.51015625,
+      "ci_low": 0.4783854166666667,
+      "mean": 0.4942708333333333
+    }
+  },
+  "status": "verified",
+  "verified_modes": [
+    "leaky_control",
+    "protected_fixed_lag",
+    "protected_independent"
+  ]
+}
