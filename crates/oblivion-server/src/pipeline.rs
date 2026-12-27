@@ -1134,8 +1134,18 @@ fn demo_schedule(
                 .into(),
         );
     }
+    // Parsed before anything is created, so an invalid setting fails with no output.
+    let kind = StoreKind::parse(std::env::var_os(ORAM_STORE_ENV).as_deref())?;
     fs::create_dir(output)?;
-    write_schedule_metadata(output, real_percent, participants, mixed, epoch_ms, epochs)?;
+    write_schedule_metadata(
+        output,
+        real_percent,
+        participants,
+        mixed,
+        kind,
+        epoch_ms,
+        epochs,
+    )?;
     let mut executor = spawn(
         "executor-worker",
         &[
@@ -1586,6 +1596,7 @@ pub(crate) fn write_metadata(
         real_percent,
         participants,
         mixed,
+        StoreKind::Path,
         default_epoch_ms(participants)?,
         8,
     )
@@ -1596,6 +1607,7 @@ fn write_schedule_metadata(
     real_percent: u32,
     participants: usize,
     mixed: bool,
+    kind: StoreKind,
     epoch_ms: u64,
     epochs: u64,
 ) -> Result<()> {
@@ -1633,7 +1645,11 @@ fn write_schedule_metadata(
         digest.update([0]);
     }
     let source_sha256 = format!("{:x}", digest.finalize());
-    let metadata = serde_json::json!({"schema_version":1,"software_version":env!("CARGO_PKG_VERSION"),"git_head":text_command("git",&["rev-parse","HEAD"]),"git_status":text_command("git",&["status","--porcelain"]),"source_tree_sha256":source_sha256,"rustc":text_command("rustc",&["--version","--verbose"]),"platform":text_command("uname",&["-a"]),"cpu":fs::read_to_string("/proc/cpuinfo").unwrap_or_else(|_|"unavailable".into()),"configuration":{"real_percent":real_percent,"epochs":epochs,"participants":participants,"epoch_ms":epoch_ms,"class_ms":class_ms,"read_phase_percent":5,"commit_phase_percent":65,"mixed_functions":mixed},"workload_seed":null,"workload":"fixed deterministic real/dummy schedule and constant inputs; no workload RNG; crypto uses OS randomness","trials":1,"statistical_methodology":"integration smoke check with client oracle and raw observer traces; no inference or statistical conclusion","resource_isolation":"shared host, no CPU pinning","output":output.display().to_string()});
+    let mut configuration = serde_json::json!({"real_percent":real_percent,"epochs":epochs,"participants":participants,"epoch_ms":epoch_ms,"class_ms":class_ms,"read_phase_percent":5,"commit_phase_percent":65,"mixed_functions":mixed});
+    if kind == StoreKind::Recursive {
+        configuration["oram_store"] = serde_json::json!("recursive");
+    }
+    let metadata = serde_json::json!({"schema_version":1,"software_version":env!("CARGO_PKG_VERSION"),"git_head":text_command("git",&["rev-parse","HEAD"]),"git_status":text_command("git",&["status","--porcelain"]),"source_tree_sha256":source_sha256,"rustc":text_command("rustc",&["--version","--verbose"]),"platform":text_command("uname",&["-a"]),"cpu":fs::read_to_string("/proc/cpuinfo").unwrap_or_else(|_|"unavailable".into()),"configuration":configuration,"workload_seed":null,"workload":"fixed deterministic real/dummy schedule and constant inputs; no workload RNG; crypto uses OS randomness","trials":1,"statistical_methodology":"integration smoke check with client oracle and raw observer traces; no inference or statistical conclusion","resource_isolation":"shared host, no CPU pinning","output":output.display().to_string()});
     fs::write(
         output.join("metadata.json"),
         serde_json::to_vec_pretty(&metadata)?,
@@ -1770,6 +1786,33 @@ mod tests {
         ));
         assert!(write_metadata(&path, 50, usize::MAX, false).is_err());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn demo_metadata_reports_oram_store() {
+        let root = std::env::temp_dir().join(format!(
+            "oblivion-oram-store-metadata-{}",
+            rand::random::<u64>()
+        ));
+        fs::create_dir(&root).unwrap();
+        let read = || -> serde_json::Value {
+            serde_json::from_slice(&fs::read(root.join("metadata.json")).unwrap()).unwrap()
+        };
+        write_schedule_metadata(&root, 100, 1, false, StoreKind::Recursive, 600, 8).unwrap();
+        let mut recursive = read();
+        write_schedule_metadata(&root, 100, 1, false, StoreKind::Path, 600, 8).unwrap();
+        let mut path = read();
+        fs::remove_dir_all(&root).unwrap();
+        // "cpu" is a live /proc/cpuinfo reading whose "cpu MHz" lines change between reads.
+        recursive.as_object_mut().unwrap().remove("cpu");
+        path.as_object_mut().unwrap().remove("cpu");
+        assert_eq!(recursive["configuration"]["oram_store"], "recursive");
+        assert!(path["configuration"].get("oram_store").is_none());
+        recursive["configuration"]
+            .as_object_mut()
+            .unwrap()
+            .remove("oram_store");
+        assert_eq!(recursive, path);
     }
 
     #[test]
