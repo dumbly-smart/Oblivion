@@ -98,6 +98,7 @@ fn worker_uses_external_catalog_and_fails_before_ready_for_wrong_key() {
                 .args(["executor-worker", output_dir.to_str().unwrap()])
                 .env_remove("OBLIVION_ANCHOR_SOCKET")
                 .env_remove("OBLIVION_ANCHOR_STATE_DIR")
+                .env_remove("OBLIVION_ORAM_STORE")
                 .env("OBLIVION_REGISTRY_MANIFEST", manifest)
                 .env_remove("OBLIVION_REGISTRY_PUBLIC_KEY");
             if let Some(public_key) = public_key {
@@ -246,6 +247,7 @@ fn worker_anchors_catalog_before_ready_and_rejects_a_rollback() {
             .args(["executor-worker", output_dir.to_str().unwrap()])
             .env_remove("OBLIVION_ANCHOR_SOCKET")
             .env_remove("OBLIVION_ANCHOR_STATE_DIR")
+            .env_remove("OBLIVION_ORAM_STORE")
             .env("OBLIVION_REGISTRY_MANIFEST", &manifest_path)
             .env("OBLIVION_REGISTRY_PUBLIC_KEY", &public_key_path)
             .env("OBLIVION_REGISTRY_ANCHOR_SOCKET", &socket)
@@ -399,6 +401,7 @@ fn worker_activates_catalog_through_remote_mtls_witness_before_ready() {
             .args(["executor-worker", output_dir.to_str().unwrap()])
             .env_remove("OBLIVION_ANCHOR_SOCKET")
             .env_remove("OBLIVION_ANCHOR_STATE_DIR")
+            .env_remove("OBLIVION_ORAM_STORE")
             .env_remove("OBLIVION_REGISTRY_ANCHOR_SOCKET")
             .env_remove("OBLIVION_REGISTRY_ANCHOR_MTLS_ADDRESS")
             .env_remove("OBLIVION_REGISTRY_ANCHOR_MTLS_SERVER_NAME")
@@ -680,6 +683,7 @@ fn partial_anchor_configuration_fails_before_worker_readiness() {
         .args(["executor-worker", path.to_str().unwrap()])
         .env("OBLIVION_ANCHOR_SOCKET", path.join("anchor.sock"))
         .env_remove("OBLIVION_ANCHOR_STATE_DIR")
+        .env_remove("OBLIVION_ORAM_STORE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -723,6 +727,7 @@ fn remote_invocation_anchor_configuration_is_all_or_nothing_and_exclusive() {
             .args(["executor-worker", output_dir.to_str().unwrap()])
             .env_remove("OBLIVION_ANCHOR_SOCKET")
             .env_remove("OBLIVION_ANCHOR_STATE_DIR")
+            .env_remove("OBLIVION_ORAM_STORE")
             .env_remove("OBLIVION_INVOCATION_ANCHOR_MTLS_ADDRESS")
             .env_remove("OBLIVION_INVOCATION_ANCHOR_MTLS_SERVER_NAME")
             .env_remove("OBLIVION_INVOCATION_ANCHOR_MTLS_SLOT")
@@ -1017,6 +1022,355 @@ fn durable_worker_commits_and_replays_signed_invocations_after_restart() {
     let _ = fs::remove_dir_all(root);
 }
 
+/// Starts a local anchor service for the ORAM-store tests and returns its socket.
+#[cfg(unix)]
+fn start_store_anchor(root: &std::path::Path) -> std::path::PathBuf {
+    use std::{os::unix::fs::PermissionsExt, time::Duration};
+    use zeroize::Zeroizing;
+
+    fs::create_dir(root).unwrap();
+    fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = root.join("anchor.sock");
+    let server_socket = socket.clone();
+    let server_database = root.join("anchor.sqlite");
+    let _anchor = std::thread::spawn(move || {
+        oblivion_anchor::serve_unix(
+            server_socket,
+            server_database,
+            Zeroizing::new([0x89; 32]),
+            0o600,
+        )
+        .unwrap();
+    });
+    for _ in 0..100 {
+        if socket.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(socket.exists(), "anchor service did not bind its socket");
+    socket
+}
+
+/// A worker command with every anchor, registry and store setting cleared except
+/// `OBLIVION_ORAM_STORE`.
+#[cfg(unix)]
+fn store_worker_command(output_dir: &std::path::Path, store: &str) -> Command {
+    use std::process::Stdio;
+
+    fs::create_dir(output_dir).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_oblivion-server"));
+    command.args(["executor-worker", output_dir.to_str().unwrap()]);
+    for setting in [
+        "OBLIVION_ANCHOR_SOCKET",
+        "OBLIVION_ANCHOR_STATE_DIR",
+        "OBLIVION_SHARED_SNAPSHOT_DIR",
+        "OBLIVION_INVOCATION_ANCHOR_MTLS_ADDRESS",
+        "OBLIVION_INVOCATION_ANCHOR_MTLS_SERVER_NAME",
+        "OBLIVION_INVOCATION_ANCHOR_MTLS_SLOT",
+        "OBLIVION_INVOCATION_ANCHOR_MTLS_CA_PEM",
+        "OBLIVION_INVOCATION_ANCHOR_MTLS_CLIENT_CERT_PEM",
+        "OBLIVION_INVOCATION_ANCHOR_MTLS_CLIENT_KEY_PEM",
+        "OBLIVION_REGISTRY_MANIFEST",
+        "OBLIVION_REGISTRY_PUBLIC_KEY",
+        "OBLIVION_REGISTRY_ANCHOR_SOCKET",
+        "OBLIVION_REGISTRY_ANCHOR_MTLS_ADDRESS",
+        "OBLIVION_REGISTRY_ANCHOR_MTLS_SERVER_NAME",
+        "OBLIVION_REGISTRY_ANCHOR_MTLS_SLOT",
+        "OBLIVION_REGISTRY_ANCHOR_MTLS_CA_PEM",
+        "OBLIVION_REGISTRY_ANCHOR_MTLS_CLIENT_CERT_PEM",
+        "OBLIVION_REGISTRY_ANCHOR_MTLS_CLIENT_KEY_PEM",
+    ] {
+        command.env_remove(setting);
+    }
+    command
+        .env("OBLIVION_ORAM_STORE", store)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    command
+}
+
+/// Runs one durable worker with the given store until its requests are answered.
+#[cfg(unix)]
+fn run_store_worker(
+    output_dir: &std::path::Path,
+    state_dir: &std::path::Path,
+    socket: &std::path::Path,
+    store: &str,
+    requests: &[(u64, [u8; oblivion_batcher::PAYLOAD_BYTES])],
+) -> Vec<[u8; oblivion_batcher::PAYLOAD_BYTES]> {
+    use oblivion_batcher::{Endpoint, Envelope};
+    use std::{
+        io::{Read, Write},
+        process::Stdio,
+    };
+
+    let mut child = store_worker_command(output_dir, store)
+        .env("OBLIVION_ANCHOR_SOCKET", socket)
+        .env("OBLIVION_ANCHOR_STATE_DIR", state_dir)
+        .env("OBLIVION_EXECUTION_DEADLINE_MS", "250")
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = child.stdout.take().unwrap();
+    let mut client = Endpoint::provision_over_pipe(0, &mut input).unwrap();
+    let mut ready = [0; 1];
+    output.read_exact(&mut ready).unwrap();
+    assert_eq!(ready, [1]);
+    let mut results = Vec::new();
+    for (epoch, payload) in requests {
+        input
+            .write_all(client.send(*epoch, payload).unwrap().as_bytes())
+            .unwrap();
+        input.flush().unwrap();
+        let mut response = [0; ENVELOPE_BYTES];
+        output.read_exact(&mut response).unwrap();
+        results.push(
+            client
+                .receive(&Envelope::from_bytes(&response).unwrap())
+                .unwrap(),
+        );
+    }
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    results
+}
+
+/// Asserts that the worker exits unsuccessfully without announcing readiness, and
+/// returns its standard error.
+#[cfg(unix)]
+fn assert_store_worker_fails_before_ready(mut command: Command) -> String {
+    use oblivion_batcher::Endpoint;
+    use std::{io::Read, process::Stdio};
+
+    let mut child = command.stderr(Stdio::piped()).spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = child.stdout.take().unwrap();
+    let _client = Endpoint::provision_over_pipe(0, &mut input).unwrap();
+    let mut ready = [0; 1];
+    let ready_bytes = output.read(&mut ready).unwrap();
+    drop(input);
+    let status = child.wait().unwrap();
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert_eq!(ready_bytes, 0, "worker must not announce readiness");
+    assert!(!status.success());
+    stderr
+}
+
+/// A signed request that increments the stateful function's counter, and its token.
+#[cfg(unix)]
+fn store_counter_request(
+    invocation_id: [u8; 16],
+) -> (
+    [u8; oblivion_batcher::PAYLOAD_BYTES],
+    oblivion_anchor::SignedInvocationId,
+) {
+    let mut payload = [0; oblivion_batcher::PAYLOAD_BYTES];
+    payload[0] = 1;
+    payload[1..5].copy_from_slice(&4u32.to_be_bytes());
+    payload[5] = 10;
+    let key = SigningKey::from_bytes(&[0x77; 32]);
+    let token = sign_request(&mut payload, 0, invocation_id, &key);
+    (payload, token)
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_oram_store_fails_before_readiness() {
+    let root = test_temp_root("oblivion-invalid-oram-store");
+    fs::create_dir(&root).unwrap();
+    let stderr = assert_store_worker_fails_before_ready(store_worker_command(
+        &root.join("output"),
+        "Recursive",
+    ));
+    assert!(stderr.contains("OBLIVION_ORAM_STORE"), "{stderr}");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[cfg(unix)]
+#[test]
+fn recursive_durable_worker_survives_restart() {
+    use oblivion_anchor::UnixAnchorClient;
+
+    let root = test_temp_root("oblivion-recursive-worker");
+    let socket = start_store_anchor(&root);
+    let state_dir = root.join("state");
+    let (first_payload, token) = store_counter_request([0x51; 16]);
+    let first_response = run_store_worker(
+        &root.join("first-run"),
+        &state_dir,
+        &socket,
+        "recursive",
+        &[(0, first_payload)],
+    )[0];
+    assert_eq!(first_response[0], 0);
+    assert_eq!(
+        u32::from_le_bytes(first_response[1..5].try_into().unwrap()),
+        1
+    );
+    let snapshot_dir = state_dir.join("snapshots");
+    let orphan = snapshot_dir.join("snap-orphaned-test.snapshot");
+    fs::write(&orphan, b"unanchored stale snapshot").unwrap();
+
+    let anchor = UnixAnchorClient::invocation(&socket, "server-state-v1").unwrap();
+    let receipt = anchor
+        .load(&token)
+        .unwrap()
+        .expect("worker committed response receipt");
+    assert_eq!(receipt.response(), first_response);
+    drop(anchor);
+
+    let (new_payload, _) = store_counter_request([0x52; 16]);
+    let mut conflicting_payload = first_payload;
+    conflicting_payload[5] ^= 1;
+    sign_request(
+        &mut conflicting_payload,
+        0,
+        [0x51; 16],
+        &SigningKey::from_bytes(&[0x77; 32]),
+    );
+    let replay_and_new = run_store_worker(
+        &root.join("second-run"),
+        &state_dir,
+        &socket,
+        "recursive",
+        &[
+            (0, first_payload),
+            (1, new_payload),
+            (2, conflicting_payload),
+        ],
+    );
+    assert_eq!(replay_and_new[0], first_response);
+    assert_eq!(replay_and_new[1][0], 0);
+    assert_eq!(
+        u32::from_le_bytes(replay_and_new[1][1..5].try_into().unwrap()),
+        2
+    );
+    assert_eq!(replay_and_new[2][0], 1);
+    assert!(replay_and_new[2][1..].iter().all(|&byte| byte == 0));
+    assert!(!orphan.exists(), "startup must remove stale snapshots");
+    let retained_snapshots = fs::read_dir(&snapshot_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "snapshot")
+        })
+        .count();
+    assert_eq!(retained_snapshots, 1, "only the anchored snapshot remains");
+    let private_rows: Vec<serde_json::Value> =
+        fs::read_to_string(root.join("second-run").join("executor-private.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+    assert_eq!(private_rows[2]["request_valid"], false);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// Creates durable state with `written`, then checks that a worker using `other`
+/// refuses it and leaves the snapshot directory and the anchor record unchanged.
+#[cfg(unix)]
+fn assert_store_mismatch_is_refused(written: &str, other: &str) {
+    use oblivion_anchor::UnixAnchorClient;
+    use oblivion_store::CheckpointAnchor;
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
+
+    let root = test_temp_root(&format!("oblivion-store-mismatch-{written}"));
+    let socket = start_store_anchor(&root);
+    let state_dir = root.join("state");
+    let (payload, token) = store_counter_request([0x53; 16]);
+    let response = run_store_worker(
+        &root.join("written-run"),
+        &state_dir,
+        &socket,
+        written,
+        &[(0, payload)],
+    )[0];
+    assert_eq!(response[0], 0);
+    assert_eq!(u32::from_le_bytes(response[1..5].try_into().unwrap()), 1);
+
+    let snapshot_hashes = || -> BTreeMap<std::ffi::OsString, [u8; 32]> {
+        fs::read_dir(state_dir.join("snapshots"))
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let bytes = fs::read(entry.path()).unwrap();
+                (entry.file_name(), Sha256::digest(bytes).into())
+            })
+            .collect()
+    };
+    // The handle contains the snapshot key, so only its hash is compared.
+    let anchor_record = || {
+        let record = UnixAnchorClient::checkpoint(&socket, "server-state-v1")
+            .unwrap()
+            .load()
+            .unwrap()
+            .expect("the first worker anchored a checkpoint");
+        let handle_hash: [u8; 32] = Sha256::digest(record.secret_handle()).into();
+        (
+            record.snapshot_id().to_owned(),
+            record.generation(),
+            handle_hash,
+        )
+    };
+    let snapshots_before = snapshot_hashes();
+    let anchor_before = anchor_record();
+    assert_eq!(snapshots_before.len(), 1);
+    assert!(snapshots_before.contains_key(std::ffi::OsStr::new(&format!(
+        "{}.snapshot",
+        anchor_before.0
+    ))));
+
+    let mut command = store_worker_command(&root.join("mismatch-run"), other);
+    command
+        .env("OBLIVION_ANCHOR_SOCKET", &socket)
+        .env("OBLIVION_ANCHOR_STATE_DIR", &state_dir);
+    let stderr = assert_store_worker_fails_before_ready(command);
+    assert!(stderr.contains("Authentication"), "{stderr}");
+    assert_eq!(snapshot_hashes(), snapshots_before);
+    assert_eq!(anchor_record(), anchor_before);
+    let receipt = UnixAnchorClient::invocation(&socket, "server-state-v1")
+        .unwrap()
+        .load(&token)
+        .unwrap()
+        .expect("the committed receipt remains");
+    assert_eq!(receipt.response(), response);
+
+    // Only the setting was wrong: the original store still opens the same state.
+    let (next_payload, _) = store_counter_request([0x54; 16]);
+    let next = run_store_worker(
+        &root.join("matching-run"),
+        &state_dir,
+        &socket,
+        written,
+        &[(0, next_payload)],
+    )[0];
+    assert_eq!(next[0], 0);
+    assert_eq!(u32::from_le_bytes(next[1..5].try_into().unwrap()), 2);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[cfg(unix)]
+#[test]
+fn mode_mismatch_path_snapshot_refuses_recursive() {
+    assert_store_mismatch_is_refused("path", "recursive");
+}
+
+#[cfg(unix)]
+#[test]
+fn mode_mismatch_recursive_snapshot_refuses_path() {
+    assert_store_mismatch_is_refused("recursive", "path");
+}
+
 #[cfg(unix)]
 #[test]
 fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
@@ -1122,6 +1476,7 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
             .args(["executor-worker", output_dir.to_str().unwrap()])
             .env_remove("OBLIVION_ANCHOR_SOCKET")
             .env_remove("OBLIVION_ANCHOR_STATE_DIR")
+            .env_remove("OBLIVION_ORAM_STORE")
             .env_remove("OBLIVION_SHARED_SNAPSHOT_DIR")
             .env_remove("OBLIVION_INVOCATION_ANCHOR_MTLS_ADDRESS")
             .env_remove("OBLIVION_INVOCATION_ANCHOR_MTLS_SERVER_NAME")
@@ -1354,6 +1709,7 @@ fn remote_durable_worker_replays_and_restores_state_across_witness_restart() {
             .args(["executor-worker", output_dir.to_str().unwrap()])
             .env_remove("OBLIVION_ANCHOR_SOCKET")
             .env_remove("OBLIVION_SHARED_SNAPSHOT_DIR")
+            .env_remove("OBLIVION_ORAM_STORE")
             .env("OBLIVION_ANCHOR_STATE_DIR", root.join("state-interrupted"))
             .env("OBLIVION_SHARED_SNAPSHOT_DIR", &shared_snapshot_root)
             .env("OBLIVION_EXECUTION_DEADLINE_MS", "250")
@@ -1545,6 +1901,7 @@ fn shared_snapshot_root_is_rejected_without_remote_anchor_configuration() {
         .args(["executor-worker", root.join("output").to_str().unwrap()])
         .env_remove("OBLIVION_ANCHOR_SOCKET")
         .env_remove("OBLIVION_ANCHOR_STATE_DIR")
+        .env_remove("OBLIVION_ORAM_STORE")
         .env_remove("OBLIVION_INVOCATION_ANCHOR_MTLS_ADDRESS")
         .env_remove("OBLIVION_INVOCATION_ANCHOR_MTLS_SERVER_NAME")
         .env_remove("OBLIVION_INVOCATION_ANCHOR_MTLS_SLOT")
