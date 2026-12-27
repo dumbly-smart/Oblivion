@@ -144,6 +144,71 @@ impl fmt::Debug for CheckpointAnchorRecord {
     }
 }
 
+/// What `publish_anchored` needs from a store, so that every store type shares one
+/// copy of the compare-and-swap rules.
+pub(crate) trait AnchoredStore {
+    /// Generation of the last checkpoint, or 0 if there is none.
+    fn checkpoint_generation(&self) -> u64;
+    fn set_checkpoint_generation(&mut self, generation: u64);
+    /// Reject every later operation on this controller.
+    fn poison(&mut self);
+    /// The store's own checkpoint. Success advances the generation by one.
+    fn write_checkpoint(&mut self, path: &Path) -> Result<TrustedCheckpoint, Error>;
+}
+
+impl<B: Backend> AnchoredStore for PathOram<B> {
+    fn checkpoint_generation(&self) -> u64 {
+        self.checkpoint_generation
+    }
+    fn set_checkpoint_generation(&mut self, generation: u64) {
+        self.checkpoint_generation = generation;
+    }
+    fn poison(&mut self) {
+        self.poisoned = true;
+    }
+    fn write_checkpoint(&mut self, path: &Path) -> Result<TrustedCheckpoint, Error> {
+        self.checkpoint(path)
+    }
+}
+
+/// Checkpoint `store` at `path` and publish the handle through `anchor`. The
+/// anchor must hold the store's own generation, both before the checkpoint and
+/// at the compare-and-swap.
+pub(crate) fn publish_anchored<S: AnchoredStore, A: CheckpointAnchor>(
+    store: &mut S,
+    path: &Path,
+    snapshot_id: &str,
+    anchor: &mut A,
+) -> Result<TrustedCheckpoint, Error> {
+    if !CheckpointAnchorRecord::valid_snapshot_id(snapshot_id) {
+        return Err(Error::Configuration);
+    }
+    let current = anchor
+        .load()?
+        .map(|record| TrustedCheckpoint::from_secret_bytes(record.secret_handle()))
+        .transpose()?;
+    let expected = current.as_ref().map(TrustedCheckpoint::generation);
+    let local_generation = Some(store.checkpoint_generation()).filter(|&n| n != 0);
+    if expected != local_generation {
+        return Err(Error::AnchorConflict);
+    }
+
+    let checkpoint = store.write_checkpoint(path)?;
+    let handle = checkpoint.to_secret_bytes();
+    let next_record = CheckpointAnchorRecord::new(snapshot_id, handle.as_ref())?;
+    if let Err(error) = anchor.compare_and_swap(expected, next_record) {
+        if matches!(error, Error::AnchorCommitUnknown) {
+            store.poison();
+            return Err(error);
+        }
+        // Definite non-commit: retain the previous generation and allow a
+        // safe retry. Indeterminate outcomes above require restore.
+        store.set_checkpoint_generation(expected.unwrap_or(0));
+        return Err(error);
+    }
+    Ok(checkpoint)
+}
+
 impl<B: Backend> PathOram<B> {
     /// Full-tree checkpoint, separate from invocation paths. A fresh one-use
     /// snapshot key is generated internally on each attempt, including retries.
@@ -174,34 +239,7 @@ impl<B: Backend> PathOram<B> {
         snapshot_id: &str,
         anchor: &mut A,
     ) -> Result<TrustedCheckpoint, Error> {
-        if !CheckpointAnchorRecord::valid_snapshot_id(snapshot_id) {
-            return Err(Error::Configuration);
-        }
-        let current = anchor
-            .load()?
-            .map(|record| TrustedCheckpoint::from_secret_bytes(record.secret_handle()))
-            .transpose()?;
-        let expected = current.as_ref().map(TrustedCheckpoint::generation);
-        let local_generation =
-            (self.checkpoint_generation != 0).then_some(self.checkpoint_generation);
-        if expected != local_generation {
-            return Err(Error::AnchorConflict);
-        }
-
-        let checkpoint = self.checkpoint(path)?;
-        let handle = checkpoint.to_secret_bytes();
-        let next_record = CheckpointAnchorRecord::new(snapshot_id, handle.as_ref())?;
-        if let Err(error) = anchor.compare_and_swap(expected, next_record) {
-            if matches!(error, Error::AnchorCommitUnknown) {
-                self.poisoned = true;
-                return Err(error);
-            }
-            // Definite non-commit: retain the previous generation and allow a
-            // safe retry. Indeterminate outcomes above require restore.
-            self.checkpoint_generation = expected.unwrap_or(0);
-            return Err(error);
-        }
-        Ok(checkpoint)
+        publish_anchored(self, path.as_ref(), snapshot_id, anchor)
     }
 
     fn encode_checkpoint(&mut self) -> Result<Zeroizing<Vec<u8>>, Error> {

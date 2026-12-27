@@ -17,9 +17,10 @@
 
 use super::{Block, EMPTY_ADDRESS, Level, RecursiveOram, audit, build_levels, fresh_levels};
 use crate::oram::recovery::{
-    Decoder, HEADER as SNAPSHOT_HEADER, open_snapshot, put, seal_snapshot, validate_nonce,
+    AnchoredStore, Decoder, HEADER as SNAPSHOT_HEADER, open_snapshot, publish_anchored, put,
+    seal_snapshot, validate_nonce,
 };
-use crate::{Backend, Error, MAX_SNAPSHOT_BYTES, TrustedCheckpoint};
+use crate::{Backend, CheckpointAnchor, Error, MAX_SNAPSHOT_BYTES, TrustedCheckpoint};
 use std::{collections::BTreeSet, path::Path};
 use zeroize::Zeroizing;
 
@@ -40,6 +41,21 @@ impl Level {
 
     fn stash_slots(&self, stash_limit: usize) -> usize {
         stash_limit.min(self.blocks)
+    }
+}
+
+impl<B: Backend> AnchoredStore for RecursiveOram<B> {
+    fn checkpoint_generation(&self) -> u64 {
+        self.checkpoint_generation
+    }
+    fn set_checkpoint_generation(&mut self, generation: u64) {
+        self.checkpoint_generation = generation;
+    }
+    fn poison(&mut self) {
+        self.poisoned = true;
+    }
+    fn write_checkpoint(&mut self, path: &Path) -> Result<TrustedCheckpoint, Error> {
+        self.checkpoint(path)
     }
 }
 
@@ -75,6 +91,27 @@ impl<B: Backend> RecursiveOram<B> {
         let trusted = seal_snapshot(path.as_ref(), RECURSIVE_TAG, generation, plain)?;
         self.checkpoint_generation = generation;
         Ok(trusted)
+    }
+
+    /// Writes a checkpoint and publishes its handle through an external trusted anchor,
+    /// under the same rules as `PathOram::checkpoint_anchored`. `path` must be a new,
+    /// immutable snapshot path for each generation.
+    ///
+    /// An anchor that does not hold this controller's generation gives `AnchorConflict`
+    /// before any bucket is read. If the anchor definitely refuses the new handle, the
+    /// generation is unchanged and a retry is allowed. The refused snapshot can stay at
+    /// `path` and is safe to discard. `AnchorCommitUnknown` poisons the controller;
+    /// restore from the latest anchor.
+    ///
+    /// The anchor receives the SECRET handle and is trusted with snapshot confidentiality.
+    /// Rolling back both the anchor and the snapshot is not detected.
+    pub fn checkpoint_anchored<A: CheckpointAnchor>(
+        &mut self,
+        path: impl AsRef<Path>,
+        snapshot_id: &str,
+        anchor: &mut A,
+    ) -> Result<TrustedCheckpoint, Error> {
+        publish_anchored(self, path.as_ref(), snapshot_id, anchor)
     }
 
     /// Encodes and audits the image. `size` is its exact length from `plaintext_bytes`.
