@@ -1,0 +1,42 @@
+{
+  "imports": [
+    {
+      "path": "experiments/results/azure-band-20261227/azure-band-050.csv",
+      "provenance": "Azure Functions 2019 trace, Shahrad et al., USENIX ATC 2020, CC-BY 4.0; day 1, minutes 860 to 864; two functions nearest 6000 requests each; 0.5x per-function capacity regime; arrivals placed uniformly within each minute"
+    },
+    {
+      "path": "experiments/results/azure-band-20261227/azure-band-100.csv",
+      "provenance": "Azure Functions 2019 trace, Shahrad et al., USENIX ATC 2020, CC-BY 4.0; day 1, minutes 860 to 864; two functions nearest 12000 requests each; 1.0x per-function capacity regime; arrivals placed uniformly within each minute"
+    },
+    {
+      "path": "experiments/results/azure-band-20261227/azure-band-150.csv",
+      "provenance": "Azure Functions 2019 trace, Shahrad et al., USENIX ATC 2020, CC-BY 4.0; day 1, minutes 860 to 864; two functions nearest 18000 requests each; 1.5x per-function capacity regime; arrivals placed uniformly within each minute"
+    }
+  ],
+  "seed": 20270970,
+  "sessions": 8,
+  "simulation": {
+    "alpha": 0.35,
+    "cold_start": 0.8,
+    "duration": 300,
+    "epoch": 1,
+    "functions": 2,
+    "high_rate": 12,
+    "hysteresis": 3,
+    "initial": 1,
+    "low_rate": 2,
+    "maximum": 8,
+    "noise_scale": 2,
+    "price_per_instance_second": 1e-05,
+    "quantum": 2,
+    "queue_limit": 128,
+    "service": 0.2,
+    "slo": 1.5,
+    "utilization": 0.7
+  },
+  "trials": 5,
+  "version": 1,
+  "workloads": [
+    "uniform"
+  ]
+}

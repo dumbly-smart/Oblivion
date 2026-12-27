@@ -113,6 +113,43 @@ class ConverterTests(unittest.TestCase):
             at.convert(evil, member='/tmp/escape.csv', start_minute=0, minutes=6, functions=2,
                        seed=1, max_requests=1_000_000)
 
+    def test_target_selection_takes_functions_nearest_the_target(self):
+        # Window totals over minutes 0 to 5: fa=11, fb=8, fc=0 (fc's count is outside it).
+        rows, _ = at._read_table(self.archive, 'invocations.csv')
+        keys, _ = at.select_near_target(rows, 0, 6, 2, target=10)
+        self.assertEqual(keys, [('o1', 'app1', 'fa', 'http'), ('o1', 'app1', 'fb', 'http')])
+        keys, _ = at.select_near_target(rows, 0, 6, 1, target=9)
+        self.assertEqual(keys, [('o1', 'app1', 'fb', 'http')])
+
+    def test_target_selection_skips_functions_with_no_requests(self):
+        rows, _ = at._read_table(self.archive, 'invocations.csv')
+        keys, _ = at.select_near_target(rows, 0, 6, 2, target=1)
+        self.assertNotIn(('o1', 'app1', 'fc', 'http'), keys)
+
+    def test_target_selection_needs_enough_functions(self):
+        rows, _ = at._read_table(self.archive, 'invocations.csv')
+        with self.assertRaises(ValueError):
+            at.select_near_target(rows, 0, 6, 3, target=10)
+
+    def test_target_must_be_positive(self):
+        rows, _ = at._read_table(self.archive, 'invocations.csv')
+        with self.assertRaises(ValueError):
+            at.select_near_target(rows, 0, 6, 2, target=0)
+
+    def test_in_band_count_uses_inclusive_bounds(self):
+        rows, _ = at._read_table(self.archive, 'invocations.csv')
+        # fa=11 and fb=8 are inside [8, 11]; fc has no requests in the window.
+        self.assertEqual(at.in_band_count(rows, 0, 6, 8, 11), 2)
+        self.assertEqual(at.in_band_count(rows, 0, 6, 9, 10), 0)
+
+    def test_target_convert_selects_by_target_and_keeps_counts(self):
+        out = self.convert(target_per_function=10)
+        self.assertEqual(out.selected, ['o1|app1|fa|http', 'o1|app1|fb|http'])
+        totals = [0, 0]
+        for _, function in out.rows:
+            totals[function] += 1
+        self.assertEqual(totals, [11, 8])
+
 
 if __name__ == '__main__':
     unittest.main()

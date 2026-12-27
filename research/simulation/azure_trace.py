@@ -84,7 +84,32 @@ def select(rows, start_minute, minutes, functions):
     return [key for _, key, _ in chosen], [counts for _, _, counts in chosen]
 
 
-def convert(archive, member, start_minute, minutes, functions, seed, max_requests=MAX_REQUESTS):
+def select_near_target(rows, start_minute, minutes, functions, target):
+    """Band rule: the functions whose window total is closest to `target`, ties by row key."""
+    if not (1 <= functions <= 16):
+        raise ValueError('functions must be between 1 and 16 for the simulator')
+    if target <= 0:
+        raise ValueError('target_per_function must be positive')
+    candidates = []
+    for key, counts in rows:
+        total = sum(counts[start_minute:start_minute + minutes])
+        if total > 0:
+            candidates.append((abs(total - target), key, counts))
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    if len(candidates) < functions:
+        raise ValueError('not enough functions with positive counts in the window')
+    chosen = candidates[:functions]
+    return [key for _, key, _ in chosen], [counts for _, _, counts in chosen]
+
+
+def in_band_count(rows, start_minute, minutes, low, high):
+    """Number of functions whose window total lies in [low, high]."""
+    return sum(1 for _, counts in rows
+               if low <= sum(counts[start_minute:start_minute + minutes]) <= high)
+
+
+def convert(archive, member, start_minute, minutes, functions, seed, max_requests=MAX_REQUESTS,
+            target_per_function=None):
     if not (0 < max_requests <= MAX_REQUESTS):
         raise ValueError('max_requests must be positive and at most 1,000,000')
     if minutes < 1 or start_minute < 0:
@@ -92,7 +117,11 @@ def convert(archive, member, start_minute, minutes, functions, seed, max_request
     rows, width = _read_table(archive, member)
     if start_minute + minutes > width:
         raise ValueError('window exceeds the minute columns in the archive')
-    selected_keys, selected_counts = select(rows, start_minute, minutes, functions)
+    if target_per_function is None:
+        selected_keys, selected_counts = select(rows, start_minute, minutes, functions)
+    else:
+        selected_keys, selected_counts = select_near_target(
+            rows, start_minute, minutes, functions, target_per_function)
     total = sum(sum(counts[start_minute:start_minute + minutes]) for counts in selected_counts)
     if total > max_requests:
         raise ValueError(f'{total} requests exceed the limit of {max_requests}')
@@ -120,9 +149,10 @@ def main(argv):
         return 2
     archive, config_path, output, manifest = (Path(a) for a in argv[1:])
     config = json.loads(config_path.read_text(encoding='utf-8'))
-    allowed = {'member', 'start_minute', 'minutes', 'functions', 'seed', 'max_requests'}
-    if set(config) != allowed:
-        raise ValueError(f'config keys must be exactly {sorted(allowed)}')
+    required = {'member', 'start_minute', 'minutes', 'functions', 'seed', 'max_requests'}
+    allowed = required | {'target_per_function'}
+    if not required <= set(config) <= allowed:
+        raise ValueError(f'config keys must include {sorted(required)} and may add target_per_function')
     result = convert(archive, **config)
     for path in (output, manifest):
         if path.exists():
