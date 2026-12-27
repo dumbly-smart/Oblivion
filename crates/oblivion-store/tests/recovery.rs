@@ -355,3 +355,31 @@ fn checkpoint_detects_bucket_corruption_and_poisoned_controller_is_not_published
             .is_err()
     );
 }
+
+#[test]
+fn path_snapshot_layout_is_pinned() {
+    // Derivation from encode_checkpoint, Config::with_parameters (Z = 4, stash
+    // limit 128) and the HEADER constant (32) in oram/recovery.rs. N = 8 gives
+    // 8 leaves and 15 buckets. Each bucket is (64 + 8) x 4 + 28 = 316 bytes, so
+    // storage is 15 x 316 = 4,740. The fixed plaintext prefix is 88 bytes (config
+    // 32, bucket key 32, nonce 8, max stash 8, stash count 8). Then come 8 position
+    // entries (64 bytes) and 15 version entries (120 bytes). With an empty stash,
+    // the plaintext is 88 + 64 + 120 + 4,740 = 5,012 bytes. The file is header 32
+    // + plaintext + tag 16 = 5,060. Each stash block adds 8 + 64 = 72 bytes.
+    let directory = Directory::new();
+    let mut store = PathOram::new(Config::new(8, 64).unwrap(), MemoryBackend::default()).unwrap();
+    // Nothing is written, so the stash is empty and stash_blocks is 0.
+    let stash_blocks = 0usize;
+    store.checkpoint(directory.path("layout")).unwrap();
+    let bytes = std::fs::read(directory.path("layout")).unwrap();
+    let plain_len = 5_012 + 72 * stash_blocks;
+    assert_eq!(bytes.len(), 5_060 + 72 * stash_blocks);
+    assert_eq!(bytes.len(), 32 + plain_len + 16);
+    assert_eq!(&bytes[..8], b"OBLSNAP1");
+    assert_eq!(u64::from_le_bytes(bytes[8..16].try_into().unwrap()), 1);
+    assert_eq!(
+        u64::from_le_bytes(bytes[16..24].try_into().unwrap()),
+        plain_len as u64
+    );
+    assert!(bytes[24..32].iter().all(|&b| b == 0));
+}
