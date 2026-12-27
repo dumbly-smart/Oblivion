@@ -2413,6 +2413,7 @@ fn open_loop_arrivals_continue_while_executor_is_busy_and_queue_is_bounded() {
     ));
     let output = Command::new(env!("CARGO_BIN_EXE_oblivion-server"))
         .args(["open-loop", path.to_str().unwrap(), "2", "12", "1"])
+        .env_remove("OBLIVION_ORAM_STORE")
         .output()
         .unwrap();
     assert!(
@@ -2470,6 +2471,7 @@ fn open_loop_underload_completes_every_offered_stateful_request() {
     ));
     let output = Command::new(env!("CARGO_BIN_EXE_oblivion-server"))
         .args(["open-loop", path.to_str().unwrap(), "150", "4", "2"])
+        .env_remove("OBLIVION_ORAM_STORE")
         .output()
         .unwrap();
     assert!(
@@ -2491,4 +2493,56 @@ fn open_loop_underload_completes_every_offered_stateful_request() {
         assert!(summary["peak_sampled_aggregate_rss_kib"].as_u64().unwrap() > 0);
     }
     fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn open_loop_metadata_records_oram_store_only_when_selected() {
+    let fresh_path = || {
+        std::env::temp_dir().join(format!(
+            "oblivion-openloop-store-{}",
+            rand::rngs::OsRng.next_u64()
+        ))
+    };
+    let run = |store: Option<&str>, path: &std::path::Path| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_oblivion-server"));
+        command
+            .args(["open-loop", path.to_str().unwrap(), "150", "2", "2"])
+            .env_remove("OBLIVION_ORAM_STORE");
+        if let Some(store) = store {
+            command.env("OBLIVION_ORAM_STORE", store);
+        }
+        command.output().unwrap()
+    };
+    let configuration = |path: &std::path::Path| -> serde_json::Value {
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&fs::read(path.join("metadata.json")).unwrap()).unwrap();
+        metadata["configuration"].clone()
+    };
+
+    let recursive = fresh_path();
+    let output = run(Some("recursive"), &recursive);
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        fixture_diagnostics(&recursive)
+    );
+    assert_eq!(configuration(&recursive)["oram_store"], "recursive");
+    fs::remove_dir_all(recursive).unwrap();
+
+    let unset = fresh_path();
+    let output = run(None, &unset);
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        fixture_diagnostics(&unset)
+    );
+    assert!(configuration(&unset).get("oram_store").is_none());
+    fs::remove_dir_all(unset).unwrap();
+
+    let invalid = fresh_path();
+    let output = run(Some("bogus"), &invalid);
+    assert!(!output.status.success());
+    assert!(!invalid.exists(), "invalid store must create no output");
 }

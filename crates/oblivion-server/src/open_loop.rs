@@ -1,6 +1,9 @@
 //! Offered-load experiment with an independent producer and explicit admission
 //! leakage. This command does not provide constant-rate cover on overload.
-use crate::{Result, pipeline};
+use crate::{
+    Result, pipeline,
+    worker_store::{ORAM_STORE_ENV, StoreKind},
+};
 use ed25519_dalek::SigningKey;
 use oblivion_batcher::{ENVELOPE_BYTES, Endpoint, Envelope, PAYLOAD_BYTES};
 use oblivion_server::invocation::sign_request;
@@ -67,11 +70,16 @@ pub fn run(output: &Path, interval_ms: u64, count: usize, capacity: usize) -> Re
     {
         return Err("interval 1..1000 ms, count 1..100000, queue capacity 1..1024 required".into());
     }
+    // Parsed before create_dir, so an invalid setting fails with no output.
+    let kind = StoreKind::parse(std::env::var_os(ORAM_STORE_ENV).as_deref())?;
     fs::create_dir(output)?;
     pipeline::write_metadata(output, 100, 1, false)?;
     let mut metadata: serde_json::Value =
         serde_json::from_slice(&fs::read(output.join("metadata.json"))?)?;
     metadata["configuration"] = serde_json::json!({"mode":"open-loop","offered_interval_ms":interval_ms,"offered_count":count,"queue_capacity":capacity,"participants":1,"class_ms":100,"slo_ms":250});
+    if kind == StoreKind::Recursive {
+        metadata["configuration"]["oram_store"] = serde_json::json!("recursive");
+    }
     metadata["workload"] = serde_json::json!(
         "Independent monotonic producer, constant stateful input; OS-random crypto; bounded drop-tail admission; accepted work uses sequential authenticated epochs"
     );

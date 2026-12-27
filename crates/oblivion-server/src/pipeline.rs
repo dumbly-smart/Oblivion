@@ -1591,12 +1591,14 @@ pub(crate) fn write_metadata(
     participants: usize,
     mixed: bool,
 ) -> Result<()> {
+    // Parsed before anything is written, so an invalid setting fails with no output.
+    let kind = StoreKind::parse(std::env::var_os(ORAM_STORE_ENV).as_deref())?;
     write_schedule_metadata(
         output,
         real_percent,
         participants,
         mixed,
-        StoreKind::Path,
+        kind,
         default_epoch_ms(participants)?,
         8,
     )
