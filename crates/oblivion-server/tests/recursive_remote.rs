@@ -242,6 +242,10 @@ impl Fixture {
     /// Starts a recursive worker whose private state directory is new, so that any
     /// restored state comes from the shared directory. Returns before readiness.
     fn spawn_worker(&self, name: &str) -> Worker {
+        self.spawn_worker_with(name, &[])
+    }
+
+    fn spawn_worker_with(&self, name: &str, extra_settings: &[(&str, &Path)]) -> Worker {
         let output_dir = self.root.join(name);
         fs::create_dir(&output_dir).unwrap();
         let state_dir = self.root.join(format!("{name}-state"));
@@ -281,6 +285,7 @@ impl Fixture {
                     "OBLIVION_INVOCATION_ANCHOR_MTLS_CLIENT_KEY_PEM",
                     self.root.join("client.key"),
                 )
+                .envs(extra_settings.iter().copied())
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(fs::File::create(&stderr_path).unwrap())
@@ -354,10 +359,18 @@ impl Worker {
     }
 
     fn send(&mut self, payload: &[u8; PAYLOAD_BYTES]) -> [u8; PAYLOAD_BYTES] {
+        self.submit(payload);
+        self.receive()
+    }
+
+    fn submit(&mut self, payload: &[u8; PAYLOAD_BYTES]) {
         let request = self.client.send(self.epoch, payload).unwrap();
         self.epoch += 1;
         self.input.write_all(request.as_bytes()).unwrap();
         self.input.flush().unwrap();
+    }
+
+    fn receive(&mut self) -> [u8; PAYLOAD_BYTES] {
         let mut response = [0; ENVELOPE_BYTES];
         if let Err(error) = self.output.read_exact(&mut response) {
             panic!("worker did not respond: {error}; {}", self.stderr());
@@ -377,10 +390,11 @@ impl Worker {
         );
     }
 
-    /// Asserts that the worker exits unsuccessfully without announcing readiness.
-    fn assert_refused_before_ready(mut self, expected: &str) {
-        let mut ready = [0; 1];
-        assert_eq!(self.output.read(&mut ready).unwrap(), 0);
+    /// Asserts that the worker exits unsuccessfully without writing another byte: neither
+    /// readiness nor a response.
+    fn assert_refused(mut self, expected: &str) {
+        let mut byte = [0; 1];
+        assert_eq!(self.output.read(&mut byte).unwrap(), 0);
         assert!(!self.child.0.wait().unwrap().success());
         let stderr = self.stderr();
         assert!(
@@ -461,7 +475,7 @@ fn recursive_worker_state_survives_worker_and_witness_kill() {
     fs::copy(fixture.snapshot_path(first_receipt.snapshot_id()), &current).unwrap();
     fixture
         .spawn_worker("rolled-back-run")
-        .assert_refused_before_ready("Error: Authentication");
+        .assert_refused("Error: Authentication");
     fs::write(&current, current_bytes).unwrap();
 
     let mut worker = fixture.spawn_worker("second-run").ready();
@@ -480,4 +494,212 @@ fn recursive_worker_state_survives_worker_and_witness_kill() {
     drop(anchor);
     witness.sigkill();
     let _ = fs::remove_dir_all(&fixture.root);
+}
+
+/// The witness is killed and restarted while a worker is paused after it published a
+/// shared snapshot and before it sent the anchor commit.
+///
+/// The witness keeps the writer lease and its fencing token in SQLite, so the restart
+/// changes neither. That leaves one correct outcome on each side of the lease expiry:
+/// within the lease the released worker must commit exactly the published snapshot, and
+/// after it the worker must fail with `WriterLeaseLost` and acknowledge nothing.
+#[cfg(feature = "test-failpoints")]
+mod commit_window {
+    use super::*;
+    use oblivion_anchor::AnchorDatabase;
+    use std::{
+        collections::BTreeSet,
+        os::unix::net::{UnixListener, UnixStream},
+    };
+    use zeroize::Zeroizing;
+
+    const PAUSE_SETTING: &str = "OBLIVION_TEST_PAUSE_AFTER_SNAPSHOT_PUBLISH";
+    const PUBLISH_EVENT: &[u8; 5] = b"OBPP\x01";
+
+    /// Waits for the worker to report that it is paused. Writing 1 releases it.
+    fn accept_pause(listener: &UnixListener, worker: &Worker) -> UnixStream {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut pause = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "worker never paused: {}",
+                        worker.stderr()
+                    );
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("pause accept failed: {error}"),
+            }
+        };
+        pause
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut event = [0; PUBLISH_EVENT.len()];
+        pause.read_exact(&mut event).unwrap();
+        assert_eq!(&event, PUBLISH_EVENT);
+        pause
+    }
+
+    fn snapshot_ids(fixture: &Fixture) -> BTreeSet<String> {
+        fs::read_dir(&fixture.shared_slot)
+            .unwrap()
+            .map(|entry| {
+                let name = entry.unwrap().file_name().into_string().unwrap();
+                name.strip_suffix(".snapshot").unwrap().to_owned()
+            })
+            .collect()
+    }
+
+    struct PausedCommit {
+        fixture: Fixture,
+        first_token: SignedInvocationId,
+        first_response: [u8; PAYLOAD_BYTES],
+        second_payload: [u8; PAYLOAD_BYTES],
+        second_token: SignedInvocationId,
+        /// Published by the paused worker, and not named by the witness.
+        published_id: String,
+    }
+
+    /// Commits generation 1, pauses the same worker in the commit window of generation 2,
+    /// kills the witness, and checks that its database still ends at generation 1. The
+    /// witness is down on return.
+    fn pause_and_kill_witness() -> (PausedCommit, Worker, UnixStream) {
+        let fixture = Fixture::new();
+        let (first_payload, first_token) = counter_request([0x61; 16]);
+        let (second_payload, second_token) = counter_request([0x62; 16]);
+        let pause_path = fixture.root.join("p.sock");
+        let listener = UnixListener::bind(&pause_path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        let witness = fixture.start_witness();
+        let mut worker = fixture
+            .spawn_worker_with("paused-run", &[(PAUSE_SETTING, &pause_path)])
+            .ready();
+        worker.submit(&first_payload);
+        accept_pause(&listener, &worker).write_all(&[1]).unwrap();
+        let first_response = worker.receive();
+        assert_counter(&first_response, 1);
+        let before = snapshot_ids(&fixture);
+        assert_eq!(before.len(), 1);
+
+        worker.submit(&second_payload);
+        let pause = accept_pause(&listener, &worker);
+        let after = snapshot_ids(&fixture);
+        assert_eq!(after.len(), 2, "the second snapshot is published");
+        let published_id = after.difference(&before).next().unwrap().clone();
+        witness.sigkill();
+
+        let mut database = AnchorDatabase::open(
+            fixture.root.join("witness.sqlite"),
+            Zeroizing::new([0x5a; 32]),
+        )
+        .unwrap();
+        let checkpoint = database
+            .checkpoint_anchor(SLOT)
+            .unwrap()
+            .load()
+            .unwrap()
+            .unwrap();
+        assert_eq!(checkpoint.generation(), 1);
+        assert!(before.contains(checkpoint.snapshot_id()));
+        assert!(
+            database
+                .load_invocation_receipt(SLOT, &second_token)
+                .unwrap()
+                .is_none(),
+            "the worker is paused before the commit"
+        );
+        let paused = PausedCommit {
+            fixture,
+            first_token,
+            first_response,
+            second_payload,
+            second_token,
+            published_id,
+        };
+        (paused, worker, pause)
+    }
+
+    impl PausedCommit {
+        /// Checks that the first receipt is unchanged, and that the second receipt, the
+        /// anchored checkpoint and the restored counter describe one generation-2 state.
+        /// Returns the snapshot ID of that state.
+        fn assert_advanced_once(&self, second_response: &[u8; PAYLOAD_BYTES]) -> String {
+            let mut anchor = self.fixture.client().unwrap();
+            let first = anchor.load(&self.first_token).unwrap().unwrap();
+            assert_eq!(first.generation(), 1);
+            assert_eq!(first.response(), self.first_response);
+            let second = anchor.load(&self.second_token).unwrap().unwrap();
+            assert_eq!(second.generation(), 2);
+            assert_eq!(second.response(), second_response);
+            let checkpoint = CheckpointAnchor::load(&mut anchor).unwrap().unwrap();
+            assert_eq!(checkpoint.snapshot_id(), second.snapshot_id());
+            assert_eq!(self.fixture.anchored_state(&mut anchor), (2, 2));
+            second.snapshot_id().to_owned()
+        }
+    }
+
+    #[test]
+    fn paused_recursive_commit_succeeds_after_witness_restart_within_its_lease() {
+        let (paused, mut worker, mut pause) = pause_and_kill_witness();
+        let fixture = &paused.fixture;
+        let witness = fixture.start_witness();
+        assert!(matches!(
+            fixture.client(),
+            Err(AnchorError::WriterLeaseAlreadyActive)
+        ));
+
+        pause.write_all(&[1]).unwrap();
+        let second_response = worker.receive();
+        assert_counter(&second_response, 2);
+        worker.finish();
+        assert_eq!(
+            paused.assert_advanced_once(&second_response),
+            paused.published_id,
+            "the witness names the snapshot published before the pause"
+        );
+
+        let mut retry = fixture.spawn_worker("retry-run").ready();
+        assert_eq!(retry.send(&paused.second_payload), second_response);
+        retry.finish();
+        assert_eq!(fixture.snapshots(), 2, "a retry creates no snapshot");
+        assert_eq!(
+            paused.assert_advanced_once(&second_response),
+            paused.published_id
+        );
+        witness.sigkill();
+        let _ = fs::remove_dir_all(&fixture.root);
+    }
+
+    /// Takes about 35 seconds: the witness stays down for the whole 30-second lease.
+    #[test]
+    fn paused_recursive_commit_is_refused_after_its_lease_expires_during_witness_downtime() {
+        let (paused, worker, mut pause) = pause_and_kill_witness();
+        let fixture = &paused.fixture;
+        // No renewal can succeed while the witness is down, so after this wait both the
+        // witness and the worker's own renewal thread treat the lease as expired.
+        thread::sleep(Duration::from_secs(32));
+        let witness = fixture.start_witness();
+
+        // The client retries on a new worker, which takes the lease and commits.
+        let mut retry = fixture.spawn_worker("retry-run").ready();
+        let second_response = retry.send(&paused.second_payload);
+        assert_counter(&second_response, 2);
+
+        pause.write_all(&[1]).unwrap();
+        worker.assert_refused("Error: WriterLeaseLost");
+        assert_eq!(retry.send(&paused.second_payload), second_response);
+        retry.finish();
+
+        assert_ne!(
+            paused.assert_advanced_once(&second_response),
+            paused.published_id,
+            "the refused snapshot is never anchored"
+        );
+        assert_eq!(fixture.snapshots(), 3, "shared snapshots are append-only");
+        witness.sigkill();
+        let _ = fs::remove_dir_all(&fixture.root);
+    }
 }

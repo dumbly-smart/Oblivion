@@ -30,6 +30,7 @@ jobs:
         with:
           components: clippy
       - run: cargo test --locked -p oblivion-server --features test-failpoints --test commit_window -- --test-threads=1
+      - run: cargo test --locked -p oblivion-server --features test-failpoints --test recursive_remote commit_window:: -- --test-threads=1
       - run: cargo test --locked -p oblivion-server --features test-failpoints --test pipeline remote_durable_worker_replays_and_restores_state_across_witness_restart -- --exact --test-threads=1
       - run: cargo test --locked -p oblivion-anchor --features test-failpoints -- --test-threads=1
       - run: cargo clippy --locked -p oblivion-server --all-targets --features test-failpoints -- -D warnings
