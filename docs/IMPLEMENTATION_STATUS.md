@@ -2389,3 +2389,53 @@ additive, and `--locked` passes.
 Timing: measured under the frozen protocol after this validation, at commit
 `ce298e973`; see [DPF_TIMING_RESULTS_20261227.md](DPF_TIMING_RESULTS_20261227.md).
 Not reviewed: no independent cryptographic review of the module has occurred.
+
+## 2026-12-27 recursive store checkpoint and restore at source ced77d480
+
+The recursive ORAM library now has library checkpoint and restore (opt-in; not
+used by the runtime). The worker still uses `PathOram`, and no setting selects the
+recursive store. This is steps 1 to 8 of the
+[checkpoint plan](RECURSIVE_ORAM_CHECKPOINT_DESIGN_20261227.md#4-ordered-steps).
+
+| Step | Commit | Change | Tests |
+| ---: | --- | --- | --- |
+| 1 | `845ff1c3b` | Pin the `PathOram` snapshot layout | `path_snapshot_layout_is_pinned` |
+| 2 | `757001661` | Share the snapshot seal and open helpers | Existing recovery tests |
+| 3 | `bf562b0f4` | Move per-level sealing onto `Level`; add `blocks` and `block_bytes` | `accessor_reports_configuration` |
+| 4 | `56b9a0db0` | Whole-state audit of buckets, stash and position map | 13 `audit_*` unit tests |
+| 5 | `738631163` | `checkpoint`, tag `OBLRSNP1` | 6 `checkpoint_*` unit tests in `src/recursive/checkpoint.rs` |
+| 6 | `c39b46878` | `restore` under new level keys | `restore_round_trip_preserves_state`, `restore_oracle_across_levels` |
+| 7 | `a0595e8e8` | Malformed-snapshot and handle tests | 21 tests in `tests/recursive_recovery.rs` |
+| 8 | `ced77d480` | `checkpoint_anchored`, sharing `publish_anchored` with `PathOram` | 6 tests in `tests/recursive_anchored.rs` |
+
+Commands run at `ced77d480`:
+
+| Command | Exit | Result |
+| --- | ---: | --- |
+| `cargo fmt --all --check` | 0 | clean |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | 0 | clean |
+| `cargo test --locked --workspace -- --test-threads=1` | 0 | 349 passed, 0 failed, 2 ignored (long tiers) |
+
+Not run for these commits: the full validator, the two ignored long tiers and the
+failpoint feature tests. The hosted CI result is not recorded here. The last full
+validation in this file is at `904d648cf`.
+
+Limits:
+
+- Restore keeps block leaves, so a storage observer of the old and restored
+  sessions can link accesses to the same block. `PathOram` has the same limit,
+  which these documents had not stated before. A planner probe observed it for
+  `PathOram`; that run was not recorded and has not been independently reproduced.
+- Rolling back both the trusted handle and the snapshot is not detected.
+- After an indeterminate anchor commit that did not happen, a later
+  `checkpoint_anchored` call returns `AnchorConflict`, not `Poisoned`. Both stores
+  share this rule (`recursive_anchored_indeterminate_commit_poisons`).
+- The trusted-byte figures are accounting, not measured process memory.
+  Checkpoint and restore hold the whole image in memory.
+- Test gaps: the re-sealed malformed cases use N = 8, which has no map level; no
+  test covers a backend write failure during a recursive restore; the anchored
+  tests use an in-memory anchor only.
+- No independent cryptographic review has occurred.
+
+Steps 9 to 15, an opt-in runtime mode, are not done and wait for an owner
+decision.

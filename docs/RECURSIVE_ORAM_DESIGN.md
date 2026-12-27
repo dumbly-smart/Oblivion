@@ -1,8 +1,12 @@
 # Recursive position map and embedded bucket versions
 
-Status: design only, dated 2026-12-26. Nothing described here is implemented or
-measured. No independent cryptographer has reviewed it, and it contains no
-simulation proof. It addresses the "Recursive map" part of requirement O11
+Status: design dated 2026-12-26. A library that follows it was added in
+`4476cd417` and measured in [RECURSIVE_ORAM_20261226.md](RECURSIVE_ORAM_20261226.md)
+(`309d741bb`). Library checkpoint and restore (opt-in; not used by the runtime)
+were added on 2026-12-27 from a separate
+[checkpoint design](RECURSIVE_ORAM_CHECKPOINT_DESIGN_20261227.md). The text below
+is the original design; later changes are marked with that date. No independent
+cryptographer has reviewed it, and it contains no simulation proof. It addresses the "Recursive map" part of requirement O11
 (steps R1-R3 in [NEXT_STEPS.md](NEXT_STEPS.md)).
 
 ## Purpose
@@ -216,10 +220,15 @@ Within one live controller session, and when the bucket is next read:
   that anchor, and the current witness can itself be rolled back.
 - **Denial of service.** Storage can always cause a failure.
 
-The first version has no checkpoint or restore. A controller that exits loses
-its store. If checkpoints are added, they need their own format tag, all the
-state above, and new bucket keys on restore, for the reason given in
-[STORAGE_RECOVERY.md](STORAGE_RECOVERY.md).
+The first version had no checkpoint or restore. As of 2026-12-27 there is library
+checkpoint and restore (opt-in; not used by the runtime), in `738631163` and
+`c39b46878`. It has its own format tag, `OBLRSNP1`, saves all the state above, and
+draws new bucket keys on restore, for the reason given in
+[STORAGE_RECOVERY.md](STORAGE_RECOVERY.md). `restore_round_trip_preserves_state`
+checks the kept state and the new keys. A controller that exits without a
+checkpoint still loses its store. Restore keeps block leaves, so accesses can be
+linked across it; see the
+[checkpoint design](RECURSIVE_ORAM_CHECKPOINT_DESIGN_20261227.md).
 
 ## 3. Access algorithm
 
@@ -466,8 +475,10 @@ argument checks sets it:
   reported failure may still have reached storage. Retrying could seal a second
   plaintext under the same version, and higher levels may already point to
   leaves that lower levels never adopted.
-- A new controller starts an empty store with new keys. It does not recover the
-  old one.
+- `new` starts an empty store with new keys. It does not recover the old one.
+  Since 2026-12-27, `restore` can build a new controller from an earlier
+  checkpoint (`c39b46878`). The poisoned controller itself stays unusable, and
+  writes made after that checkpoint are lost.
 
 Poisoning even when nothing was written matches the current `PathOram`. It keeps
 one rule in place of several cases.
@@ -480,8 +491,10 @@ successful accesses only.
 
 - **No hardware isolation.** The controller is trusted by assumption. Neither a
   process nor Wasmtime is a TEE.
-- **No rollback resistance across a restart,** and no recovery at all in the
-  first version.
+- **No rollback resistance across a restart.** The first version had no recovery
+  at all. The library checkpoint and restore added on 2026-12-27 (opt-in; not
+  used by the runtime; `738631163`, `c39b46878`) do not detect a rollback of both
+  the trusted handle and the snapshot.
 - **No constant-time or data-oblivious controller.** Stash search, eviction and
   map-entry access depend on private data. Trusted memory access is outside the
   observer's view by assumption.
@@ -495,8 +508,9 @@ successful accesses only.
   tests are regression evidence.
 - **No multi-controller use.** Two controllers must not share a store. That part
   of O11 stays open.
-- **No runtime integration.** The worker, checkpoints and anchors continue to use
-  `PathOram`.
+- **No runtime integration.** The worker and its checkpoints and anchors continue
+  to use `PathOram`. The recursive store has its own library checkpoint, including
+  `checkpoint_anchored` (`ced77d480`), which is not used by the runtime.
 
 ## Implementation notes
 
@@ -530,8 +544,11 @@ Tests needed before O11 changes status:
 
 1. **Storage limit.** N = 2^18 fits at B = 64 but not at B = 256. Raising the
    limit is a separate decision.
-2. **Checkpoints.** Without them this controller cannot replace `PathOram` in the
-   durable worker.
+2. **Runtime use.** Library checkpoint and restore exist since 2026-12-27
+   (`738631163`, `c39b46878`), but the durable worker still uses `PathOram`. The
+   opt-in runtime mode is steps 9 to 15 of the
+   [checkpoint plan](RECURSIVE_ORAM_CHECKPOINT_DESIGN_20261227.md#4-ordered-steps)
+   and waits for an owner decision.
 3. **Stash limit.** S = 128 is carried over from `PathOram`. Reconsider it after
    the bit-reversed measurement. For a 2^-128 target, the paper's Z = 4
    extrapolation suggests 147.

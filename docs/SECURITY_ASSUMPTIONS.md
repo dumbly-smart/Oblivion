@@ -29,6 +29,54 @@ wire buffers are zeroized on drop as best effort, not as a guarantee against
 copies in rustls, the allocator, kernel, or crash dumps. The single witness can
 still be rolled back, compromised, or made unavailable.
 
+## Restore and leaf reuse
+
+Restore replaces bucket keys but keeps every block's leaf. This holds for
+`PathOram`, which the durable worker uses
+(`restore_preserves_maps_versions_stash_and_rotates_keys_before_encrypting`), and
+for the library-only `RecursiveOram` (`restore_round_trip_preserves_state`,
+`c39b46878`). Path ORAM's argument needs each leaf to be revealed once. If the
+old controller accessed a block after the checkpoint and the restored one
+accesses it again, both read the path of the same saved leaf. A storage observer
+of both sessions can link the two accesses, and one that can cause crashes can
+cause this. A planner probe observed it for `PathOram`: 200 of 200 addresses read
+the same leaf in the old and restored controllers at N = 1,024. That run was not
+recorded and has not been independently reproduced. No test compares the storage
+paths of two such sessions. The access-hiding assumption therefore covers one
+controller session, not a restore boundary. Neither store draws new leaves on
+restore.
+
+A `PathOram` snapshot grows by 8 bytes plus the block size for each stash block
+(`encode_checkpoint` in `crates/oblivion-store/src/oram/recovery.rs`), so its
+length reveals stash occupancy.
+
+## Recursive store checkpoints
+
+`RecursiveOram` has library checkpoint and restore (opt-in; not used by the
+runtime). They add these assumptions:
+
+- The caller keeps the latest handle in independent trusted storage. Rolling back
+  both the handle and the snapshot is not detected.
+- The handle is secret. Its holder can decrypt the snapshot and, with the bucket
+  keys inside it, buckets that the same controller seals later. An anchor used
+  with `checkpoint_anchored` (`ced77d480`) receives the handle and is trusted with
+  snapshot confidentiality, as for `PathOram`.
+- Only one controller continues from a handle. The anchor's generation check
+  rejects a stale publisher (`recursive_anchored_stale_writer_conflicts`), but
+  does not undo storage accesses that publisher already made.
+- After `AnchorCommitUnknown` the controller is poisoned and the caller must
+  reload the anchor (`recursive_anchored_indeterminate_commit_poisons`). If that
+  commit did not happen, a later `checkpoint_anchored` call returns
+  `AnchorConflict`, not `Poisoned`, because the generation check comes first.
+- The whole image is held in controller memory during checkpoint and restore.
+  `trusted_bytes` is accounting, not measured process memory, and excludes it.
+
+The snapshot length depends only on the configuration
+(`checkpoint_length_is_independent_of_stash`, `738631163`). The audit, encoding
+and stash handling are not constant-time. The format has had no independent
+cryptographic review. See [STORAGE_RECOVERY.md](STORAGE_RECOVERY.md) and the
+[checkpoint design](RECURSIVE_ORAM_CHECKPOINT_DESIGN_20261227.md).
+
 ## Shared snapshot recovery
 
 The optional shared snapshot backend is implemented and tested as a same-host

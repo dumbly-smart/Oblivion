@@ -36,6 +36,11 @@ handle from independently protected trusted storage.
   it populate the supplied backend and return a controller. Backend write
   failure returns an error and no controller; discard that partial backend and
   retry from the same authenticated snapshot into a fresh backend.
+- `RecursiveOram::checkpoint`, `checkpoint_anchored` and `restore` are the same
+  operations for the recursive position-map store: library checkpoint and restore
+  (opt-in; not used by the runtime), in `738631163`, `ced77d480` and `c39b46878`.
+  Both stores use one copy of the anchor publication rules. See
+  [Recursive store snapshots](#recursive-store-snapshots).
 - `TrustedCheckpoint::generation()` and `snapshot_digest()` expose public
   identifiers. `to_secret_bytes()` exports an 88 byte **secret** handle into a
   zeroizing buffer; `from_secret_bytes(bytes)` imports it with fixed length and
@@ -73,6 +78,33 @@ last checkpoint. Simply restoring an old next-nonce counter would reuse nonces.
 Repeated recovery from a valid handle also gets fresh keys. OS entropy and
 single-owner controller execution are required; restoring live controller RAM
 snapshots while retaining keys/counters is outside this model.
+
+### Recursive store snapshots
+
+`RecursiveOram` snapshots have the same header, one-use snapshot key and 88 byte
+handle format, with the tag `OBLRSNP1` in place of `OBLSNAP1`. Each store's
+`restore` rejects the other's snapshot with `Authentication`
+(`path_snapshot_is_rejected_by_recursive_restore_and_the_reverse`, `a0595e8e8`).
+The handle does not say which store it belongs to. There is no conversion.
+
+- The body holds the configuration, each level's key, next nonce, root version
+  and stash, the top map, and every sealed bucket. Its exact layout is in the
+  [checkpoint design](RECURSIVE_ORAM_CHECKPOINT_DESIGN_20261227.md#2-checkpoint-format).
+- One audit (`56b9a0db0`) runs before a checkpoint is sealed and before restore
+  writes anything. It checks the buckets, the stash and the position map together.
+- Restore gives every level a new key and restarts its nonce counter
+  (`restore_round_trip_preserves_state`, `c39b46878`).
+- A failed bucket read or audit poisons the controller and publishes nothing
+  (`checkpoint_corrupted_bucket_poisons_and_publishes_nothing`). A failed file
+  publication does not poison it (`checkpoint_failed_publication_keeps_generation`).
+- An image over 256 MiB is refused before any bucket is read
+  (`checkpoint_rejects_oversized_image`). `RecursiveOram::new` has no such limit,
+  so a caller must check that its geometry can be checkpointed.
+- The anchored tests (`ced77d480`) use an in-memory anchor. The recursive store
+  has not been tested with the local or mTLS anchor service, and a backend write
+  failure during its restore has no test.
+
+This format has had no independent cryptographic review.
 
 ## Publication and crash ordering
 
@@ -138,6 +170,23 @@ They are linear in tree size and are synchronous; no latency bound is claimed.
 Full-image buffers, validation maps, stashes and an optional memory backend can
 consume several times the checkpoint size in RAM. This prototype favors clear
 atomic recovery boundaries over incremental checkpoint efficiency.
+
+**Snapshot length.** A `PathOram` snapshot grows by 8 bytes plus the block size
+for each block in the stash (`encode_checkpoint` in `src/oram/recovery.rs`), so
+its length reveals stash occupancy. Recursive snapshots pad the stash, so their
+length depends only on the configuration
+(`checkpoint_length_is_independent_of_stash`, `738631163`).
+
+**Leaf reuse after restore.** Restore keeps every block's leaf, in both stores.
+If the old controller accessed a block after the checkpoint and the restored one
+accesses it again, both read the path of the same saved leaf. A storage observer
+of both sessions can link the two accesses. For `PathOram` this follows from the
+code: `restore` keeps the position map
+(`restore_preserves_maps_versions_stash_and_rotates_keys_before_encrypting`), and
+an access reads the path to the stored position. A planner probe also observed it
+for 200 of 200 addresses at N = 1,024. That run was not recorded and has not been
+independently reproduced. Drawing new leaves during restore would remove this and
+is not implemented for either store.
 
 Untrusted storage can still deny availability. These APIs do not provide remote
 attestation, process isolation, multi-writer coordination, transactional external

@@ -1,11 +1,17 @@
 # Recursive position-map ORAM library: implementation and measurements (2026-12-26)
 
-Status: **library component, implemented and tested. Not used by the runtime or
-by checkpoint recovery.** Design: [RECURSIVE_ORAM_DESIGN.md](RECURSIVE_ORAM_DESIGN.md).
+Status: **library component, implemented and tested, with library checkpoint and
+restore (opt-in; not used by the runtime).** Designs:
+[RECURSIVE_ORAM_DESIGN.md](RECURSIVE_ORAM_DESIGN.md) and, for checkpoints,
+[RECURSIVE_ORAM_CHECKPOINT_DESIGN_20261227.md](RECURSIVE_ORAM_CHECKPOINT_DESIGN_20261227.md).
+Checkpoint text was added on 2026-12-27.
 
 > Reduces trusted controller metadata in a library component. It is not used by
-> the runtime or by checkpoint recovery, and it does not make the controller
-> oblivious.
+> the runtime, whose worker and checkpoint recovery use `PathOram`, and it does
+> not make the controller oblivious.
+
+"Opt-in" means that a library caller must call the checkpoint functions. There
+is no runtime setting that selects this store.
 
 ## What is implemented
 
@@ -25,9 +31,17 @@ by checkpoint recovery.** Design: [RECURSIVE_ORAM_DESIGN.md](RECURSIVE_ORAM_DESI
     controller if any bucket write fails.
 - `crates/oblivion-store/tests/recursive.rs`: 15 tests (14 run by default, 1
   long-tier test marked `#[ignore]`).
+- `crates/oblivion-store/src/recursive/checkpoint.rs` (2026-12-27):
+  `checkpoint` (`738631163`), `restore` (`c39b46878`) and `checkpoint_anchored`
+  (`ced77d480`). Snapshots use their own header tag, `OBLRSNP1`. The complete
+  file is limited to 256 MiB.
+- `crates/oblivion-store/tests/recursive_recovery.rs` (21 tests) and
+  `crates/oblivion-store/tests/recursive_anchored.rs` (6 tests).
 - `crates/oblivion-store/examples/recursive_measure.rs`: measurement tool used
   for the tables below. It refuses to overwrite its output file.
-- `PathOram` (`src/oram.rs`) is unchanged.
+- `PathOram` keeps its snapshot format, which `path_snapshot_layout_is_pinned`
+  (`845ff1c3b`) checks. It now shares the snapshot sealing helpers (`757001661`)
+  and the anchor publication rules (`ced77d480`) with this store.
 
 ## Tests
 
@@ -56,7 +70,39 @@ What the tests cover:
   return `Poisoned`.
 - Address and block-size errors are typed and do not poison the controller.
 
+### Checkpoint and restore tests (2026-12-27)
+
+    cargo test --locked -p oblivion-store -- --test-threads=1
+
+- **Audit** (`56b9a0db0`). `check_invariants` now also checks the stash, the map
+  entries and the parent-version sums. The same audit runs before a checkpoint is
+  sealed and before a restore writes anything. Thirteen unit tests named
+  `audit_*` accept a valid state and reject each class of bad state.
+- **Checkpoint** (`738631163`). `checkpoint_lengths_match_design` checks the file
+  length at N = 8 and N = 1,024, and that each bucket is read once and none is
+  written. `checkpoint_length_is_independent_of_stash` checks that the length
+  does not depend on stash occupancy.
+- **Restore** (`c39b46878`). `restore_round_trip_preserves_state` checks that
+  contents, versions, top map and stash are kept and that every level key is new.
+  `restore_oracle_across_levels` compares three checkpoint and restore cycles
+  with a plain model, with zero, one and two map levels.
+- **Malformed snapshots** (`a0595e8e8`). The 21 tests in `recursive_recovery.rs`
+  include altered handles and files, 13 re-sealed malformed cases, and
+  each store type's snapshot given to the other. Every rejected restore wrote no
+  bucket. The re-sealed cases use N = 8, which has no map level.
+- **Anchored publication** (`ced77d480`). The six tests in
+  `recursive_anchored.rs` cover first publication, invalid snapshot IDs, stale
+  writers, a definite refusal with retry, an indeterminate commit, and restore
+  from the anchored handle. They use an in-memory anchor only.
+
+Not tested for this store: a backend write failure part way through a restore,
+and use with the SQLite or mTLS anchor.
+
 ## Measurements
+
+These figures were recorded with `309d741bb`, before the checkpoint commits.
+This report has no rerun after them, and checkpoint and restore time and memory
+have not been measured.
 
 Command (release mode, fixed seeded workload of 5,000 operations per size,
 64-byte blocks, stash limit 128):
@@ -106,7 +152,13 @@ about 165.7 MB (158.0 MiB).
   1.8 times the bytes, so recursion gains little at that size.
 - The trusted-byte figures are a count from the code's accounting, not a measured
   allocation. Allocator overhead, container overhead and process memory are
-  excluded.
+  excluded. So are the second copy of each level key that checkpoints need
+  (`738631163`), the checkpoint generation and all buffers.
+- Those figures do not cover a checkpoint. Checkpoint and restore hold the whole
+  image in controller memory (`encode_checkpoint` and `restore` in
+  `src/recursive/checkpoint.rs`). At N = 2^18 with 64-byte blocks the snapshot is
+  189,365,772 bytes, calculated from the format and not measured. A caller that
+  checkpoints does not keep its peak memory near 27,632 bytes.
 - The stash term is a configured maximum, not a measured peak. The code rejects
   any access that would leave more than 128 blocks in a stash with `StashOverflow`.
   This is an enforced limit. It is not a proof that the limit is never reached
@@ -121,22 +173,36 @@ about 165.7 MB (158.0 MiB).
 - Stash search, eviction and map-entry access depend on private data. They are
   not constant-time. The trusted controller's memory access is outside the
   storage observer's view by assumption, as in the design.
-- Storage replay is detected only within one controller's session, because the
-  root version and the keys are held in controller memory. Restarting the
-  controller loses them. Nothing here provides rollback resistance across
-  restarts.
+- Storage replay is detected within one controller's session, because the root
+  version and the keys are held in controller memory. A controller that exits
+  without a checkpoint loses them.
+- A restore accepts only a snapshot that matches the trusted handle it is given
+  (`snapshot_with_one_changed_byte_is_rejected`,
+  `snapshot_of_wrong_length_is_rejected`, `a0595e8e8`). The caller must keep the
+  latest handle in independent trusted storage. Rolling back both the handle and
+  the snapshot is not detected, so nothing here provides rollback resistance
+  across restarts.
+- Restore keeps each block's leaf (`restore_round_trip_preserves_state`,
+  `c39b46878`). If the old controller accessed a block after the checkpoint and
+  the restored one accesses it again, a storage observer of both sessions can
+  link the two accesses. `PathOram` has the same limit; see
+  [STORAGE_RECOVERY.md](STORAGE_RECOVERY.md#bounds-overhead-and-leakage).
+- The snapshot handle is secret. Its holder can decrypt the snapshot and, with
+  the bucket keys inside it, buckets that the same controller seals later.
 
 ## Open points
 
 - **Stash bound.** The limit of 128 blocks per level is enforced but has no
   overflow bound proven here. The design's extrapolation for a 2^-128 target is
   not a proof.
-- **No checkpoint or restore.** The library cannot be saved or resumed, so it
-  cannot be used for durable state until a checkpoint format is designed and
-  reviewed.
-- **Not wired in.** The runtime, the checkpoint recovery path and all remote
-  adapters still use `PathOram`. The matrix row for the recursive map stays
-  open until a deployment uses it.
+- **Library checkpoint and restore only (opt-in; not used by the runtime).** The
+  format and code (`738631163`, `c39b46878`, `ced77d480`) have had no independent
+  review. Leaves are not replaced on restore, and snapshots are not streamed.
+- **Not wired in.** The runtime worker and its checkpoint recovery path still use
+  `PathOram`. Steps 9 to 15 of the
+  [checkpoint plan](RECURSIVE_ORAM_CHECKPOINT_DESIGN_20261227.md#4-ordered-steps),
+  the opt-in runtime mode, are not done and wait for an owner decision. The
+  matrix row for the recursive map stays open until a deployment uses it.
 - **Setup cost.** Setup writes every bucket of every level, which is O(N) work
   and storage. It does not need trusted O(N) memory.
 - **Single-threaded, single-owner controller.** No concurrency or multi-controller
