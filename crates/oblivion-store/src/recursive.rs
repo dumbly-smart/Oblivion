@@ -73,6 +73,148 @@ struct PathRead {
     children: Vec<(u64, u64)>,
 }
 
+impl Level {
+    fn decode_header(&self, depth: usize, plain: &[u8]) -> Result<(u64, u64), Error> {
+        let left = u64::from_le_bytes(plain[0..8].try_into().map_err(|_| Error::Integrity)?);
+        let right = u64::from_le_bytes(plain[8..16].try_into().map_err(|_| Error::Integrity)?);
+        let is_leaf = depth == self.height;
+        if is_leaf && (left != 0 || right != 0) {
+            return Err(Error::Integrity);
+        }
+        Ok((left, right))
+    }
+
+    fn decode_slots(
+        &self,
+        heap: usize,
+        depth: usize,
+        plain: &[u8],
+        seen: &mut BTreeSet<u32>,
+    ) -> Result<(), Error> {
+        let payload = self.payload;
+        let height = self.height;
+        let blocks = self.blocks;
+        let leaves = self.leaves;
+        for slot in 0..Z {
+            let at = HEADER + slot * (8 + payload);
+            let addr =
+                u32::from_le_bytes(plain[at..at + 4].try_into().map_err(|_| Error::Integrity)?);
+            let leaf = u32::from_le_bytes(
+                plain[at + 4..at + 8]
+                    .try_into()
+                    .map_err(|_| Error::Integrity)?,
+            );
+            if addr == EMPTY_ADDRESS {
+                if leaf != 0 || plain[at + 8..at + 8 + payload].iter().any(|b| *b != 0) {
+                    return Err(Error::Integrity);
+                }
+                continue;
+            }
+            if addr as usize >= blocks
+                || leaf as usize >= leaves
+                || node(leaf as usize, depth, height) != heap
+            {
+                return Err(Error::Integrity);
+            }
+            if !seen.insert(addr) {
+                return Err(Error::Integrity);
+            }
+        }
+        Ok(())
+    }
+
+    fn decode_slots_into(
+        &self,
+        heap: usize,
+        depth: usize,
+        plain: &[u8],
+        candidate: &mut BTreeMap<u32, Block>,
+    ) -> Result<(), Error> {
+        let payload = self.payload;
+        let height = self.height;
+        let blocks = self.blocks;
+        let leaves = self.leaves;
+        for slot in 0..Z {
+            let at = HEADER + slot * (8 + payload);
+            let addr =
+                u32::from_le_bytes(plain[at..at + 4].try_into().map_err(|_| Error::Integrity)?);
+            let leaf = u32::from_le_bytes(
+                plain[at + 4..at + 8]
+                    .try_into()
+                    .map_err(|_| Error::Integrity)?,
+            );
+            if addr == EMPTY_ADDRESS {
+                if leaf != 0 || plain[at + 8..at + 8 + payload].iter().any(|b| *b != 0) {
+                    return Err(Error::Integrity);
+                }
+                continue;
+            }
+            if addr as usize >= blocks
+                || leaf as usize >= leaves
+                || node(leaf as usize, depth, height) != heap
+            {
+                return Err(Error::Integrity);
+            }
+            let block = Block {
+                leaf,
+                payload: Zeroizing::new(plain[at + 8..at + 8 + payload].to_vec()),
+            };
+            if candidate.insert(addr, block).is_some() {
+                return Err(Error::Integrity);
+            }
+        }
+        Ok(())
+    }
+
+    fn aad(&self, heap: usize, version: u64) -> Vec<u8> {
+        let mut aad = Vec::with_capacity(DOMAIN_LEN + 20);
+        aad.extend_from_slice(&self.domain);
+        aad.extend_from_slice(&self.index.to_le_bytes());
+        aad.extend_from_slice(&(heap as u64).to_le_bytes());
+        aad.extend_from_slice(&version.to_le_bytes());
+        aad
+    }
+
+    fn seal(&mut self, heap: usize, version: u64, plain: &[u8]) -> Result<Vec<u8>, Error> {
+        let counter = self.nonce;
+        self.nonce = self.nonce.checked_add(1).ok_or(Error::Exhausted)?;
+        let mut nonce = [0u8; 12];
+        nonce[4..].copy_from_slice(&counter.to_be_bytes());
+        let aad = self.aad(heap, version);
+        let encrypted = self
+            .cipher
+            .encrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: plain,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| Error::Authentication)?;
+        let mut sealed = nonce.to_vec();
+        sealed.extend_from_slice(&encrypted);
+        Ok(sealed)
+    }
+
+    fn open(&self, heap: usize, version: u64, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
+        let expected_len = 44 + Z * (8 + self.payload);
+        if sealed.len() != expected_len {
+            return Err(Error::Authentication);
+        }
+        let aad = self.aad(heap, version);
+        self.cipher
+            .decrypt(
+                Nonce::from_slice(&sealed[..12]),
+                Payload {
+                    msg: &sealed[12..],
+                    aad: &aad,
+                },
+            )
+            .map(Zeroizing::new)
+            .map_err(|_| Error::Authentication)
+    }
+}
+
 pub struct RecursiveOram<B: Backend> {
     backend: B,
     levels: Vec<Level>,
@@ -147,7 +289,7 @@ impl<B: Backend> RecursiveOram<B> {
             let count = 2 * store.levels[level].leaves - 1;
             for heap in 0..count {
                 let plain = store.empty_bucket(level);
-                let sealed = store.seal(level, heap, 0, &plain)?;
+                let sealed = store.levels[level].seal(heap, 0, &plain)?;
                 let global = store.levels[level].base + heap;
                 store.backend.write_bucket(global, &sealed)?;
             }
@@ -165,6 +307,16 @@ impl<B: Backend> RecursiveOram<B> {
 
     pub fn is_poisoned(&self) -> bool {
         self.poisoned
+    }
+
+    /// Number of data blocks: the `blocks` argument the store was built with.
+    pub fn blocks(&self) -> usize {
+        self.levels[0].blocks
+    }
+
+    /// Data block size in bytes: the `block_bytes` argument the store was built with.
+    pub fn block_bytes(&self) -> usize {
+        self.levels[0].payload
     }
 
     /// Mutable access to the untrusted backend, for tests and transports. Tampering
@@ -210,9 +362,9 @@ impl<B: Backend> RecursiveOram<B> {
             let depth = (usize::BITS - 1 - (heap + 1).leading_zeros()) as usize;
             let global = self.levels[level].base + heap;
             let sealed = self.backend.read_bucket(global)?;
-            let plain = self.open(level, heap, version, &sealed)?;
-            let (left, right) = self.decode_header(level, depth, &plain)?;
-            self.decode_slots(level, heap, depth, &plain, &mut seen)?;
+            let plain = self.levels[level].open(heap, version, &sealed)?;
+            let (left, right) = self.levels[level].decode_header(depth, &plain)?;
+            self.levels[level].decode_slots(heap, depth, &plain, &mut seen)?;
             if 2 * heap + 1 < 2 * self.levels[level].leaves - 1 {
                 pending.push((2 * heap + 1, left));
                 pending.push((2 * heap + 2, right));
@@ -322,11 +474,11 @@ impl<B: Backend> RecursiveOram<B> {
             let heap = node(leaf, depth, height);
             let global = self.levels[level].base + heap;
             let sealed = self.backend.read_bucket(global)?;
-            let plain = self.open(level, heap, version, &sealed)?;
-            let (left, right) = self.decode_header(level, depth, &plain)?;
+            let plain = self.levels[level].open(heap, version, &sealed)?;
+            let (left, right) = self.levels[level].decode_header(depth, &plain)?;
             expected.push(version);
             children.push((left, right));
-            self.decode_slots_into(level, heap, depth, &plain, candidate)?;
+            self.levels[level].decode_slots_into(heap, depth, &plain, candidate)?;
             if depth < height {
                 version = if node(leaf, depth + 1, height) == 2 * heap + 1 {
                     left
@@ -396,7 +548,7 @@ impl<B: Backend> RecursiveOram<B> {
         for (offset, (heap, plain)) in plains.iter().enumerate() {
             let depth = height - offset;
             let version = new_versions[depth];
-            let sealed = self.seal(level, *heap, version, plain)?;
+            let sealed = self.levels[level].seal(*heap, version, plain)?;
             sealed_out.push((*heap, sealed));
         }
         for (heap, sealed) in sealed_out.into_iter().rev() {
@@ -418,162 +570,6 @@ impl<B: Backend> RecursiveOram<B> {
             plain[at..at + 4].copy_from_slice(&EMPTY_ADDRESS.to_le_bytes());
         }
         plain
-    }
-
-    fn decode_header(&self, level: usize, depth: usize, plain: &[u8]) -> Result<(u64, u64), Error> {
-        let left = u64::from_le_bytes(plain[0..8].try_into().map_err(|_| Error::Integrity)?);
-        let right = u64::from_le_bytes(plain[8..16].try_into().map_err(|_| Error::Integrity)?);
-        let is_leaf = depth == self.levels[level].height;
-        if is_leaf && (left != 0 || right != 0) {
-            return Err(Error::Integrity);
-        }
-        Ok((left, right))
-    }
-
-    fn decode_slots(
-        &self,
-        level: usize,
-        heap: usize,
-        depth: usize,
-        plain: &[u8],
-        seen: &mut BTreeSet<u32>,
-    ) -> Result<(), Error> {
-        let payload = self.levels[level].payload;
-        let height = self.levels[level].height;
-        let blocks = self.levels[level].blocks;
-        let leaves = self.levels[level].leaves;
-        for slot in 0..Z {
-            let at = HEADER + slot * (8 + payload);
-            let addr =
-                u32::from_le_bytes(plain[at..at + 4].try_into().map_err(|_| Error::Integrity)?);
-            let leaf = u32::from_le_bytes(
-                plain[at + 4..at + 8]
-                    .try_into()
-                    .map_err(|_| Error::Integrity)?,
-            );
-            if addr == EMPTY_ADDRESS {
-                if leaf != 0 || plain[at + 8..at + 8 + payload].iter().any(|b| *b != 0) {
-                    return Err(Error::Integrity);
-                }
-                continue;
-            }
-            if addr as usize >= blocks
-                || leaf as usize >= leaves
-                || node(leaf as usize, depth, height) != heap
-            {
-                return Err(Error::Integrity);
-            }
-            if !seen.insert(addr) {
-                return Err(Error::Integrity);
-            }
-        }
-        Ok(())
-    }
-
-    fn decode_slots_into(
-        &self,
-        level: usize,
-        heap: usize,
-        depth: usize,
-        plain: &[u8],
-        candidate: &mut BTreeMap<u32, Block>,
-    ) -> Result<(), Error> {
-        let payload = self.levels[level].payload;
-        let height = self.levels[level].height;
-        let blocks = self.levels[level].blocks;
-        let leaves = self.levels[level].leaves;
-        for slot in 0..Z {
-            let at = HEADER + slot * (8 + payload);
-            let addr =
-                u32::from_le_bytes(plain[at..at + 4].try_into().map_err(|_| Error::Integrity)?);
-            let leaf = u32::from_le_bytes(
-                plain[at + 4..at + 8]
-                    .try_into()
-                    .map_err(|_| Error::Integrity)?,
-            );
-            if addr == EMPTY_ADDRESS {
-                if leaf != 0 || plain[at + 8..at + 8 + payload].iter().any(|b| *b != 0) {
-                    return Err(Error::Integrity);
-                }
-                continue;
-            }
-            if addr as usize >= blocks
-                || leaf as usize >= leaves
-                || node(leaf as usize, depth, height) != heap
-            {
-                return Err(Error::Integrity);
-            }
-            let block = Block {
-                leaf,
-                payload: Zeroizing::new(plain[at + 8..at + 8 + payload].to_vec()),
-            };
-            if candidate.insert(addr, block).is_some() {
-                return Err(Error::Integrity);
-            }
-        }
-        Ok(())
-    }
-
-    fn aad(domain: &[u8; DOMAIN_LEN], level: u32, heap: usize, version: u64) -> Vec<u8> {
-        let mut aad = Vec::with_capacity(DOMAIN_LEN + 20);
-        aad.extend_from_slice(domain);
-        aad.extend_from_slice(&level.to_le_bytes());
-        aad.extend_from_slice(&(heap as u64).to_le_bytes());
-        aad.extend_from_slice(&version.to_le_bytes());
-        aad
-    }
-
-    fn seal(
-        &mut self,
-        level: usize,
-        heap: usize,
-        version: u64,
-        plain: &[u8],
-    ) -> Result<Vec<u8>, Error> {
-        let lv = &mut self.levels[level];
-        let counter = lv.nonce;
-        lv.nonce = lv.nonce.checked_add(1).ok_or(Error::Exhausted)?;
-        let mut nonce = [0u8; 12];
-        nonce[4..].copy_from_slice(&counter.to_be_bytes());
-        let aad = Self::aad(&lv.domain, lv.index, heap, version);
-        let encrypted = lv
-            .cipher
-            .encrypt(
-                Nonce::from_slice(&nonce),
-                Payload {
-                    msg: plain,
-                    aad: &aad,
-                },
-            )
-            .map_err(|_| Error::Authentication)?;
-        let mut sealed = nonce.to_vec();
-        sealed.extend_from_slice(&encrypted);
-        Ok(sealed)
-    }
-
-    fn open(
-        &self,
-        level: usize,
-        heap: usize,
-        version: u64,
-        sealed: &[u8],
-    ) -> Result<Zeroizing<Vec<u8>>, Error> {
-        let lv = &self.levels[level];
-        let expected_len = 44 + Z * (8 + lv.payload);
-        if sealed.len() != expected_len {
-            return Err(Error::Authentication);
-        }
-        let aad = Self::aad(&lv.domain, lv.index, heap, version);
-        lv.cipher
-            .decrypt(
-                Nonce::from_slice(&sealed[..12]),
-                Payload {
-                    msg: &sealed[12..],
-                    aad: &aad,
-                },
-            )
-            .map(Zeroizing::new)
-            .map_err(|_| Error::Authentication)
     }
 }
 
@@ -621,4 +617,17 @@ fn random_leaf(leaves: usize) -> Result<usize, Error> {
         .try_fill_bytes(&mut bytes)
         .map_err(|_| Error::Randomness)?;
     Ok((u64::from_le_bytes(bytes) & (leaves as u64 - 1)) as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RecursiveOram;
+    use crate::MemoryBackend;
+
+    #[test]
+    fn accessor_reports_configuration() {
+        let store = RecursiveOram::new(300, 16, 128, MemoryBackend::default()).unwrap();
+        assert_eq!(store.blocks(), 300);
+        assert_eq!(store.block_bytes(), 16);
+    }
 }
