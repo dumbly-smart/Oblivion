@@ -17,8 +17,9 @@ document. Nothing here is a runtime default change or a deployment claim.
 | Item | State | Evidence | Boundary |
 | --- | --- | --- | --- |
 | Differential-privacy cover (B07, plan C1-C4) | Complete as an optional library and a controlled study | Design `ec7d1f99f`; exact accounting and sampler `02b8c0089`; noised batcher `277d096b5`; study `7601ff9a3`, [report](docs/DP_COVER_EVALUATION_20261226.md) | Not the runtime default. Trusted noiser required; composition over k epochs assumed, not enforced |
-| Recursive position-map ORAM (O11, plan R1-R3) | Complete as a library | Authenticated tree `4476cd417`; oracle, measurements and doc `309d741bb`, [report](RECURSIVE_ORAM_20261226.md) | Not used by the runtime. Stash bound enforced, not proven |
-| Recursive store checkpoint and restore (O11, [checkpoint plan](RECURSIVE_ORAM_CHECKPOINT_DESIGN_20261227.md) steps 1-8, added 2026-12-27) | Library checkpoint and restore (opt-in; not used by the runtime) | Audit `56b9a0db0`; checkpoint `738631163`; restore `c39b46878`; 21 tests in `crates/oblivion-store/tests/recursive_recovery.rs` (`a0595e8e8`); anchored publish and 6 tests in `tests/recursive_anchored.rs` (`ced77d480`) | Runtime steps 9-15 not done. Restore keeps block leaves, so accesses can be linked across it. Rollback of both handle and snapshot is not detected. Whole image held in memory. No independent review |
+| Recursive position-map ORAM (O11, plan R1-R3) | Complete as a library | Authenticated tree `4476cd417`; oracle, measurements and doc `309d741bb`, [report](RECURSIVE_ORAM_20261226.md) | Not the runtime default; the worker can opt in since `f179f6aec`. Stash bound enforced, not proven |
+| Recursive store checkpoint and restore (O11, [checkpoint plan](RECURSIVE_ORAM_CHECKPOINT_DESIGN_20261227.md) steps 1-8, added 2026-12-27) | Complete as a library | Audit `56b9a0db0`; checkpoint `738631163`; restore `c39b46878`; 21 tests in `crates/oblivion-store/tests/recursive_recovery.rs` (`a0595e8e8`); anchored publish and 6 tests in `tests/recursive_anchored.rs` (`ced77d480`) | Used by the worker only in the opt-in mode in the next row. Restore keeps block leaves, so accesses can be linked across it. Rollback of both handle and snapshot is not detected. Whole image held in memory. No independent review |
+| Opt-in recursive store in the worker (O11, checkpoint plan steps 9-13, added 2026-12-27) | Complete as an opt-in setting, `OBLIVION_ORAM_STORE=recursive`; the default is still `PathOram` | Executor storage `c8ee5187c`; anchor restart test `dcd6ead3c`; setting `f179f6aec`; metadata `a53a61e1e`; four process tests in `crates/oblivion-server/tests/pipeline.rs` (`b11b22cbf`) | Not measured in the worker, whose eight blocks need no map level. Tested with the local anchor, not the mTLS witness. Changing the setting is not a migration; the other store's snapshot is refused. All limits in the row above apply
 | Registry inclusion proofs (P06, plan I1) | Complete as a library | `3a53fe3e4`; 21 tests in `crates/oblivion-registry/tests/inclusion.rs`; [REGISTRY.md](docs/REGISTRY.md) | Runtime uses the full catalog. Proofs reveal position and length |
 | Prewarmed instance pool (A06, plan K1) | Complete as an opt-in option, default 0 | `bdba5f597`; 8 tests in `crates/oblivion-exec/tests/ready.rs`; [measurement](docs/EXEC_READY_POOL_20261226.md) | Refill fits the padded interval; no guest-window gain measured on this workload |
 | Two-server DPF PIR (P07, plan F1) | Opt-in library | `6c783a435`; tests in `crates/oblivion-pir/tests/dpf.rs` and `dpf_vector.rs`; [DPF decision](docs/DPF_PIR_DECISION.md) | Not used by the runtime. Computational privacy that needs non-collusion. Seeds come from prio's internal RNG. No independent cryptographic review |
@@ -29,10 +30,11 @@ document. Nothing here is a runtime default change or a deployment claim.
 Deployment-dependent items (class c in [NEXT_STEPS.md](docs/NEXT_STEPS.md)) remain
 open with their missing resources. One owner decision remains: whether to redesign the Azure window.
 
-Added 2026-12-27: a separate owner decision is whether to build the opt-in
-runtime mode for the recursive store, steps 9-15 of the
-[checkpoint plan](RECURSIVE_ORAM_CHECKPOINT_DESIGN_20261227.md). Until then the
-runtime keeps using `PathOram`.
+Added 2026-12-27: the separate owner decision on the opt-in runtime mode for the
+recursive store is made. Steps 9-13 of the
+[checkpoint plan](RECURSIVE_ORAM_CHECKPOINT_DESIGN_20261227.md) are built
+(`c8ee5187c` to `b11b22cbf`). The runtime default is unchanged: it uses `PathOram`
+unless `OBLIVION_ORAM_STORE=recursive` is set.
 
 ## User MVP and continuation artifacts
 

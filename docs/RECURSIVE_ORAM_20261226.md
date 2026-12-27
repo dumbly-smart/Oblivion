@@ -1,17 +1,19 @@
 # Recursive position-map ORAM library: implementation and measurements (2026-12-26)
 
-Status: **library component, implemented and tested, with library checkpoint and
-restore (opt-in; not used by the runtime).** Designs:
+Status: **library component, implemented and tested, with checkpoint and restore.
+The worker can select it (opt-in, not the default).** Designs:
 [RECURSIVE_ORAM_DESIGN.md](RECURSIVE_ORAM_DESIGN.md) and, for checkpoints,
 [RECURSIVE_ORAM_CHECKPOINT_DESIGN_20261227.md](RECURSIVE_ORAM_CHECKPOINT_DESIGN_20261227.md).
 Checkpoint text was added on 2026-12-27.
 
-> Reduces trusted controller metadata in a library component. It is not used by
-> the runtime, whose worker and checkpoint recovery use `PathOram`, and it does
-> not make the controller oblivious.
+> Reduces trusted controller metadata in a library component. The runtime worker
+> and its checkpoint recovery use `PathOram` by default. This store is opt-in
+> there, and it does not make the controller oblivious.
 
-"Opt-in" means that a library caller must call the checkpoint functions. There
-is no runtime setting that selects this store.
+A library caller opts in by constructing the store and calling its checkpoint
+functions. A worker opts in with `OBLIVION_ORAM_STORE=recursive` (`f179f6aec`);
+unset or `path` selects `PathOram`. The measurements below cover the library, not
+the worker mode.
 
 ## What is implemented
 
@@ -95,8 +97,30 @@ What the tests cover:
   writers, a definite refusal with retry, an indeterminate commit, and restore
   from the anchored handle. They use an in-memory anchor only.
 
+### Runtime selection tests (2026-12-27)
+
+- **Executor** (`c8ee5187c`). `recursive_store_matches_path_store` compares a
+  stateful guest's results on both stores.
+  `recursive_invocation_schedule_is_input_independent` checks that real and dummy
+  inputs give the same direction and byte count for each storage event. It does
+  not check bucket indices or timing.
+- **Anchor service** (`dcd6ead3c`). `recursive_anchor_restart_restores_state`
+  restarts the local SQLite anchor service and restores the store, with
+  `MemoryBackend`.
+- **Setting** (`f179f6aec`). `oram_store_setting_parses` checks the accepted and
+  rejected values. `snapshots_restore_only_as_the_store_kind_that_wrote_them`
+  checks both mismatch directions.
+- **Worker processes** (`b11b22cbf`). `recursive_durable_worker_survives_restart`
+  invokes, restarts, replays and invokes again, with counters 1, 1 and 2.
+  `invalid_oram_store_fails_before_readiness`,
+  `mode_mismatch_path_snapshot_refuses_recursive` and
+  `mode_mismatch_recursive_snapshot_refuses_path` check that a wrong setting stops
+  the worker before readiness.
+- **Metadata** (`a53a61e1e`). `demo_metadata_reports_oram_store` checks that
+  `"oram_store":"recursive"` appears only when that store is selected.
+
 Not tested for this store: a backend write failure part way through a restore,
-and use with the SQLite or mTLS anchor.
+and use with the mTLS anchor.
 
 ## Measurements
 
@@ -195,14 +219,19 @@ about 165.7 MB (158.0 MiB).
 - **Stash bound.** The limit of 128 blocks per level is enforced but has no
   overflow bound proven here. The design's extrapolation for a 2^-128 target is
   not a proof.
-- **Library checkpoint and restore only (opt-in; not used by the runtime).** The
-  format and code (`738631163`, `c39b46878`, `ced77d480`) have had no independent
-  review. Leaves are not replaced on restore, and snapshots are not streamed.
-- **Not wired in.** The runtime worker and its checkpoint recovery path still use
-  `PathOram`. Steps 9 to 15 of the
-  [checkpoint plan](RECURSIVE_ORAM_CHECKPOINT_DESIGN_20261227.md#4-ordered-steps),
-  the opt-in runtime mode, are not done and wait for an owner decision. The
-  matrix row for the recursive map stays open until a deployment uses it.
+- **No independent review.** The checkpoint format and code (`738631163`,
+  `c39b46878`, `ced77d480`) and the worker mode have had none. Leaves are not
+  replaced on restore, and snapshots are not streamed.
+- **Opt-in in the runtime, not the default.** The worker and its checkpoint
+  recovery use `PathOram` unless `OBLIVION_ORAM_STORE=recursive` is set
+  (`f179f6aec`). Steps 9 to 13 of the
+  [checkpoint plan](RECURSIVE_ORAM_CHECKPOINT_DESIGN_20261227.md#4-ordered-steps)
+  are done. The setting is trusted deployment configuration, and changing it is
+  not a migration. The matrix row for the recursive map stays open.
+- **No measured benefit in the worker.** Its store has N = 8 and 64-byte blocks, so
+  there is no map level. Accounted trusted bytes are 656, against 800 for
+  `PathOram`, by the rule used in the table above. This is a calculation, not
+  measured process memory, and the worker mode has not been measured at any size.
 - **Setup cost.** Setup writes every bucket of every level, which is O(N) work
   and storage. It does not need trusted O(N) memory.
 - **Single-threaded, single-owner controller.** No concurrency or multi-controller

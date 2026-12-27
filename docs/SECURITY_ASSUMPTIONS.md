@@ -32,9 +32,9 @@ still be rolled back, compromised, or made unavailable.
 ## Restore and leaf reuse
 
 Restore replaces bucket keys but keeps every block's leaf. This holds for
-`PathOram`, which the durable worker uses
+`PathOram`, which the durable worker uses by default
 (`restore_preserves_maps_versions_stash_and_rotates_keys_before_encrypting`), and
-for the library-only `RecursiveOram` (`restore_round_trip_preserves_state`,
+for the opt-in `RecursiveOram` (`restore_round_trip_preserves_state`,
 `c39b46878`). Path ORAM's argument needs each leaf to be revealed once. If the
 old controller accessed a block after the checkpoint and the restored one
 accesses it again, both read the path of the same saved leaf. A storage observer
@@ -52,8 +52,9 @@ length reveals stash occupancy.
 
 ## Recursive store checkpoints
 
-`RecursiveOram` has library checkpoint and restore (opt-in; not used by the
-runtime). They add these assumptions:
+`RecursiveOram` has checkpoint and restore. The worker uses this store only when
+`OBLIVION_ORAM_STORE=recursive` is set (`f179f6aec`); it is opt-in and not the
+default. Library callers and the opt-in worker add these assumptions:
 
 - The caller keeps the latest handle in independent trusted storage. Rolling back
   both the handle and the snapshot is not detected.
@@ -70,6 +71,21 @@ runtime). They add these assumptions:
   `AnchorConflict`, not `Poisoned`, because the generation check comes first.
 - The whole image is held in controller memory during checkpoint and restore.
   `trusted_bytes` is accounting, not measured process memory, and excludes it.
+- `OBLIVION_ORAM_STORE` is trusted deployment configuration. An invalid value stops
+  the worker before readiness (`invalid_oram_store_fails_before_readiness`,
+  `b11b22cbf`). Changing the value is not a migration: a snapshot from the other
+  store fails with `Authentication` before readiness, and the snapshot and anchor
+  record stay unchanged (`mode_mismatch_path_snapshot_refuses_recursive`,
+  `mode_mismatch_recursive_snapshot_refuses_path`). There is no conversion or
+  fallback.
+- The mode is public. Bucket sizes differ between the stores, so a storage observer
+  can tell which one is in use.
+- `recursive_invocation_schedule_is_input_independent` (`c8ee5187c`) checks the
+  direction and byte count of each storage event for real and dummy inputs. It does
+  not check bucket indices or timing, and existing `PathOram` attack results do not
+  carry over.
+- The worker's restart and mismatch tests use the local anchor. The recursive store
+  has not been tested with the mTLS witness.
 
 The snapshot length depends only on the configuration
 (`checkpoint_length_is_independent_of_stash`, `738631163`). The audit, encoding

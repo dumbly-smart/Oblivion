@@ -37,9 +37,10 @@ handle from independently protected trusted storage.
   failure returns an error and no controller; discard that partial backend and
   retry from the same authenticated snapshot into a fresh backend.
 - `RecursiveOram::checkpoint`, `checkpoint_anchored` and `restore` are the same
-  operations for the recursive position-map store: library checkpoint and restore
-  (opt-in; not used by the runtime), in `738631163`, `ced77d480` and `c39b46878`.
-  Both stores use one copy of the anchor publication rules. See
+  operations for the recursive position-map store, in `738631163`, `ced77d480` and
+  `c39b46878`. The worker uses this store only when `OBLIVION_ORAM_STORE=recursive`
+  is set (opt-in, not the default). Both stores use one copy of the
+  `checkpoint_anchored` publication rules. See
   [Recursive store snapshots](#recursive-store-snapshots).
 - `TrustedCheckpoint::generation()` and `snapshot_digest()` expose public
   identifiers. `to_secret_bytes()` exports an 88 byte **secret** handle into a
@@ -100,9 +101,24 @@ The handle does not say which store it belongs to. There is no conversion.
 - An image over 256 MiB is refused before any bucket is read
   (`checkpoint_rejects_oversized_image`). `RecursiveOram::new` has no such limit,
   so a caller must check that its geometry can be checkpointed.
-- The anchored tests (`ced77d480`) use an in-memory anchor. The recursive store
-  has not been tested with the local or mTLS anchor service, and a backend write
-  failure during its restore has no test.
+- The library's anchored tests (`ced77d480`) use an in-memory anchor.
+  `recursive_anchor_restart_restores_state` (`dcd6ead3c`) uses the local anchor
+  service across a restart. The recursive store has not been tested with the mTLS
+  anchor service, and a backend write failure during its restore has no test.
+
+**Worker setting.** `OBLIVION_ORAM_STORE` selects the store that the worker
+checkpoints and restores (`f179f6aec`). Unset or `path` means `PathOram`, the
+default. `recursive` means `RecursiveOram`. Any other value stops the worker before
+readiness. `recursive_durable_worker_survives_restart` (`b11b22cbf`) restores a
+recursive snapshot in a new worker process, with the local anchor.
+
+Changing the setting is not a migration. If the anchored snapshot was written by
+the other store, the worker exits before readiness and leaves the snapshot and the
+anchor record unchanged (`mode_mismatch_path_snapshot_refuses_recursive`,
+`mode_mismatch_recursive_snapshot_refuses_path`). Setting the original value again
+opens the same state. To start in the other mode, use a new state directory with a
+new remote slot, or with a new local anchor database, because local mode uses one
+fixed slot.
 
 This format has had no independent cryptographic review.
 

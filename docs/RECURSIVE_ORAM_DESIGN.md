@@ -2,8 +2,9 @@
 
 Status: design dated 2026-12-26. A library that follows it was added in
 `4476cd417` and measured in [RECURSIVE_ORAM_20261226.md](RECURSIVE_ORAM_20261226.md)
-(`309d741bb`). Library checkpoint and restore (opt-in; not used by the runtime)
-were added on 2026-12-27 from a separate
+(`309d741bb`). Library checkpoint and restore were added on 2026-12-27, and the
+worker can select the store with `OBLIVION_ORAM_STORE=recursive` (opt-in; the
+default is `PathOram`), from a separate
 [checkpoint design](RECURSIVE_ORAM_CHECKPOINT_DESIGN_20261227.md). The text below
 is the original design; later changes are marked with that date. No independent
 cryptographer has reviewed it, and it contains no simulation proof. It addresses the "Recursive map" part of requirement O11
@@ -221,7 +222,7 @@ Within one live controller session, and when the bucket is next read:
 - **Denial of service.** Storage can always cause a failure.
 
 The first version had no checkpoint or restore. As of 2026-12-27 there is library
-checkpoint and restore (opt-in; not used by the runtime), in `738631163` and
+checkpoint and restore (opt-in, selected by `OBLIVION_ORAM_STORE`), in `738631163` and
 `c39b46878`. It has its own format tag, `OBLRSNP1`, saves all the state above, and
 draws new bucket keys on restore, for the reason given in
 [STORAGE_RECOVERY.md](STORAGE_RECOVERY.md). `restore_round_trip_preserves_state`
@@ -508,9 +509,10 @@ successful accesses only.
   tests are regression evidence.
 - **No multi-controller use.** Two controllers must not share a store. That part
   of O11 stays open.
-- **No runtime integration.** The worker and its checkpoints and anchors continue
-  to use `PathOram`. The recursive store has its own library checkpoint, including
-  `checkpoint_anchored` (`ced77d480`), which is not used by the runtime.
+- **Runtime integration is opt-in.** By default the worker and its checkpoints and
+  anchors use `PathOram`. With `OBLIVION_ORAM_STORE=recursive` they use the recursive
+  store, including `checkpoint_anchored` (`ced77d480`); the process tests are in
+  `b11b22cbf`.
 
 ## Implementation notes
 

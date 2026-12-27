@@ -2,7 +2,9 @@
 
 Status: design and plan only, dated 2026-12-27, written against `6d5ca4f44`.
 Nothing here is implemented. No independent cryptographer has reviewed it. Sizes
-are calculated from the layouts below unless a line says otherwise.
+are calculated from the layouts below unless a line says otherwise. The
+[status update](#status-update-2026-12-27) at the end replaces this paragraph and
+records what has been built since.
 
 It covers the class (a) part of O11: checkpoint, restore and an opt-in runtime
 mode for `RecursiveOram`. It extends
@@ -359,13 +361,16 @@ its own nonce and truncation design under a new tag.
 
 1. Is an integration with no memory benefit at N = 8 worth steps 9 to 13, or
    should work stop at step 8 until a larger N is planned?
+   **Decided 2026-12-27:** steps 9 to 13 are built as an opt-in runtime mode. The
+   default is unchanged (`PathOram`).
 2. Should new leaves on restore be scheduled now, for both stores?
 3. Should streaming come before any use at large N?
 
 ## Status update, 2026-12-27
 
 This section replaces the "Nothing here is implemented" status at the top. The
-text above is the design as written before the work.
+text above is the design as written before the work, except for the pointer in
+that status and the note under open decision 1.
 
 | Steps | State | Evidence |
 | --- | --- | --- |
@@ -375,10 +380,31 @@ text above is the design as written before the work.
 | 6 | Done | `c39b46878`, `restore_round_trip_preserves_state` and `restore_oracle_across_levels` |
 | 7 | Done, with the gaps below | `a0595e8e8`, 21 tests in `tests/recursive_recovery.rs` |
 | 8 | Done | `ced77d480`, 6 tests in `tests/recursive_anchored.rs` |
-| 9-15 | Pending | They wait for owner decision 1 above. The documents were updated early for steps 1-8 only; step 14 must be repeated if steps 9-13 are done |
+| 9 | Done | `c8ee5187c`, `recursive_store_matches_path_store` and `recursive_invocation_schedule_is_input_independent` |
+| 10 | Done | `dcd6ead3c`, `recursive_anchor_restart_restores_state` in `crates/oblivion-anchor/tests/local_service_recursive.rs` |
+| 11 | Done | `f179f6aec`, `oram_store_setting_parses` and `snapshots_restore_only_as_the_store_kind_that_wrote_them` |
+| 12 | Done | `b11b22cbf`, `invalid_oram_store_fails_before_readiness`, `recursive_durable_worker_survives_restart`, `mode_mismatch_path_snapshot_refuses_recursive` and `mode_mismatch_recursive_snapshot_refuses_path` |
+| 13 | Done | `a53a61e1e`, `demo_metadata_reports_oram_store` |
+| 14 | Done in two passes | Steps 1-8 first, then the runtime mode with this table |
+| 15 | Not recorded here | The full final check needs its own record |
 
-The result is library checkpoint and restore (opt-in; not used by the runtime).
-The worker still uses `PathOram`, and `OBLIVION_ORAM_STORE` does not exist.
+The result is checkpoint and restore in the library, and an opt-in worker mode.
+The worker uses `PathOram` unless `OBLIVION_ORAM_STORE=recursive` is set.
+
+Limits of the runtime mode:
+
+- It has not been measured. The worker's store is N = 8, B = 64 (`Config::new(8, 64)`
+  in `crates/oblivion-server/src/pipeline.rs`), with no map level. The 800 and 656
+  trusted bytes above are accounting, not measured process memory.
+- The step 9 schedule test compares the direction and byte count of each storage
+  event. It does not compare bucket indices or timing.
+- The restart and mismatch tests use the local anchor. No test uses the recursive
+  store with the mTLS witness.
+- The `demo`, `demo-sse` and `demo-sweep` commands take the `oram_store` metadata
+  key from the environment setting. `open-loop` passes the setting to its worker
+  but never writes the key, so its metadata does not show which store ran.
+- Local mode uses one fixed anchor slot, `server-state-v1`. A new mode there needs
+  a new anchor database, not only a new slot name, and a new state directory.
 
 Step 7 gaps: the re-sealed malformed cases use N = 8, which has no map level. The
 `PathOram` test for a backend write failure during restore
