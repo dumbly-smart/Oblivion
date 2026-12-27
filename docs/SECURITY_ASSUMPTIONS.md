@@ -39,9 +39,10 @@ for the opt-in `RecursiveOram` (`restore_round_trip_preserves_state`,
 old controller accessed a block after the checkpoint and the restored one
 accesses it again, both read the path of the same saved leaf. A storage observer
 of both sessions can link the two accesses, and one that can cause crashes can
-cause this. A planner probe observed it for `PathOram`: 200 of 200 addresses read
-the same leaf in the old and restored controllers at N = 1,024. That run was not
-recorded and has not been independently reproduced. No test compares the storage
+cause this. A recorded test (`pathoram_restore_retains_observed_leaves`,
+`docs/ORACLE_OBSERVATIONS_20261227.md`) saw identical bucket read sequences across a
+restore for 256 of 256 comparisons at N = 64. A planner probe at N = 1,024 (200 of
+200) is not reproduced. No test compares the storage
 paths of two such sessions. The access-hiding assumption therefore covers one
 controller session, not a restore boundary. Neither store draws new leaves on
 restore.

@@ -210,9 +210,10 @@ An attacker can still:
 once. Restore preserves leaves. If the old controller accessed block a after the
 checkpoint, and the restored one accesses a again, both read the same path at
 every level. A storage observer of both sessions can link them, and one that can
-cause crashes can cause this. `PathOram` has the same behavior: in an unrecorded
-scratch run, 200 of 200 addresses read the same leaf in the old and restored
-controllers (N = 1,024). It is not documented today.
+cause crashes can cause this. `PathOram` has the same behavior: a recorded test
+(`docs/ORACLE_OBSERVATIONS_20261227.md`) saw identical bucket read sequences across a
+restore for 256 of 256 comparisons at N = 64. A planner probe at N = 1,024 is not
+reproduced.
 
 The worker's protected class reads and writes all eight blocks in a fixed order,
 so logical addresses there are already public. Library callers have no such
@@ -412,5 +413,6 @@ Step 7 gaps: the re-sealed malformed cases use N = 8, which has no map level. Th
 recursive counterpart.
 
 Unchanged limits: restore keeps block leaves; the leaf-reuse and snapshot-length
-runs in section 2 are unrecorded and have not been independently reproduced; no
-independent cryptographer has reviewed this work.
+observations are recorded in `docs/ORACLE_OBSERVATIONS_20261227.md` at N = 64, with
+the N = 1,024 leaf probe not reproduced; no independent cryptographer has reviewed
+this work.

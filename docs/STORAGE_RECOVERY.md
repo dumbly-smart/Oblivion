@@ -199,9 +199,11 @@ accesses it again, both read the path of the same saved leaf. A storage observer
 of both sessions can link the two accesses. For `PathOram` this follows from the
 code: `restore` keeps the position map
 (`restore_preserves_maps_versions_stash_and_rotates_keys_before_encrypting`), and
-an access reads the path to the stored position. A planner probe also observed it
-for 200 of 200 addresses at N = 1,024. That run was not recorded and has not been
-independently reproduced. Drawing new leaves during restore would remove this and
+an access reads the path to the stored position. A recorded test
+(`pathoram_restore_retains_observed_leaves`, `docs/ORACLE_OBSERVATIONS_20261227.md`)
+observed identical bucket read sequences across a restore for 256 of 256 comparisons
+at N = 64. The leaf is inferred from the bucket indices, since the position map is
+private. A planner probe at N = 1,024 (200 of 200) is still not reproduced. Drawing new leaves during restore would remove this and
 is not implemented for either store.
 
 Untrusted storage can still deny availability. These APIs do not provide remote
