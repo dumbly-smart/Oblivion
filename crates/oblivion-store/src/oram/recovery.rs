@@ -12,6 +12,8 @@ use std::{
 /// Bound on the complete encrypted checkpoint, including trusted metadata.
 pub const MAX_SNAPSHOT_BYTES: usize = 256 * 1024 * 1024;
 const HEADER: usize = 32;
+/// Header magic of `PathOram` snapshots. Each store type uses its own.
+const PATH_TAG: &[u8; 8] = b"OBLSNAP1";
 /// Size of the exported secret handle for `TrustedCheckpoint`.
 pub const TRUSTED_CHECKPOINT_HANDLE_BYTES: usize = 88;
 const HANDLE: usize = TRUSTED_CHECKPOINT_HANDLE_BYTES;
@@ -155,38 +157,10 @@ impl<B: Backend> PathOram<B> {
             .checkpoint_generation
             .checked_add(1)
             .ok_or(Error::Exhausted)?;
-        let mut plain = self.encode_checkpoint()?;
-        let total = HEADER
-            .checked_add(plain.len())
-            .and_then(|n| n.checked_add(16))
-            .filter(|&n| n <= MAX_SNAPSHOT_BYTES)
-            .ok_or(Error::Configuration)?;
-        let mut header = [0; HEADER];
-        header[..8].copy_from_slice(b"OBLSNAP1");
-        header[8..16].copy_from_slice(&generation.to_le_bytes());
-        header[16..24].copy_from_slice(&(plain.len() as u64).to_le_bytes());
-        let mut key = Zeroizing::new([0; 32]);
-        OsRng
-            .try_fill_bytes(key.as_mut())
-            .map_err(|_| Error::Randomness)?;
-        let cipher =
-            ChaCha20Poly1305::new_from_slice(key.as_ref()).map_err(|_| Error::Integrity)?;
-        // This fresh key is used exactly once, so its all-zero nonce is unique.
-        cipher
-            .encrypt_in_place(Nonce::from_slice(&[0; 12]), &header, &mut *plain)
-            .map_err(|_| Error::Authentication)?;
-        let mut digest = Sha256::new();
-        digest.update(header);
-        digest.update(plain.as_slice());
-        let digest = digest.finalize().into();
-        atomic_publish(path.as_ref(), &header, &plain)?;
+        let plain = self.encode_checkpoint()?;
+        let trusted = seal_snapshot(path.as_ref(), PATH_TAG, generation, plain)?;
         self.checkpoint_generation = generation;
-        Ok(TrustedCheckpoint {
-            generation,
-            digest,
-            key,
-            snapshot_bytes: total,
-        })
+        Ok(trusted)
     }
 
     /// Publish a checkpoint through an external trusted freshness anchor.
@@ -313,38 +287,7 @@ impl<B: Backend> PathOram<B> {
         trusted: &TrustedCheckpoint,
         backend: B,
     ) -> Result<Self, Error> {
-        let mut file = File::open(path).map_err(io_error)?;
-        if file.metadata().map_err(io_error)?.len() != trusted.snapshot_bytes as u64
-            || trusted.snapshot_bytes > MAX_SNAPSHOT_BYTES
-        {
-            return Err(Error::Authentication);
-        }
-        let mut bytes = Zeroizing::new(vec![0; trusted.snapshot_bytes]);
-        file.read_exact(&mut bytes).map_err(io_error)?;
-        let mut extra = [0];
-        if file.read(&mut extra).map_err(io_error)? != 0 {
-            return Err(Error::Authentication);
-        }
-        if Sha256::digest(bytes.as_slice()).as_slice() != trusted.digest {
-            return Err(Error::Authentication);
-        }
-        let header = bytes[..HEADER].to_vec();
-        if &header[..8] != b"OBLSNAP1"
-            || header[8..16] != trusted.generation.to_le_bytes()
-            || header[24..32] != [0; 8]
-            || u64::from_le_bytes(header[16..24].try_into().unwrap())
-                != (bytes.len() - HEADER - 16) as u64
-        {
-            return Err(Error::Authentication);
-        }
-        // Move ciphertext into a bounded buffer. Clear the outer copy promptly.
-        let mut plain = Zeroizing::new(bytes[HEADER..].to_vec());
-        drop(bytes);
-        let cipher =
-            ChaCha20Poly1305::new_from_slice(trusted.key.as_ref()).map_err(|_| Error::Integrity)?;
-        cipher
-            .decrypt_in_place(Nonce::from_slice(&[0; 12]), &header, &mut *plain)
-            .map_err(|_| Error::Authentication)?;
+        let (plain, generation) = open_snapshot(path.as_ref(), PATH_TAG, trusted)?;
         let mut reader = Decoder {
             bytes: &plain,
             offset: 0,
@@ -407,7 +350,7 @@ impl<B: Backend> PathOram<B> {
             backend,
             cipher,
             bucket_key,
-            checkpoint_generation: trusted.generation,
+            checkpoint_generation: generation,
             nonce,
             versions,
             position,
@@ -453,6 +396,92 @@ impl<B: Backend> PathOram<B> {
         Ok(store)
     }
 }
+
+/// Encrypt `plain` under a fresh one-use key, publish it atomically at `path`
+/// and return its trusted handle. `tag` names the store type in the
+/// authenticated header. Reserve 16 spare bytes in `plain` for the
+/// authentication tag, so that sealing does not reallocate and leave an
+/// unerased plaintext copy.
+pub(crate) fn seal_snapshot(
+    path: &Path,
+    tag: &[u8; 8],
+    generation: u64,
+    mut plain: Zeroizing<Vec<u8>>,
+) -> Result<TrustedCheckpoint, Error> {
+    let total = HEADER
+        .checked_add(plain.len())
+        .and_then(|n| n.checked_add(16))
+        .filter(|&n| n <= MAX_SNAPSHOT_BYTES)
+        .ok_or(Error::Configuration)?;
+    let mut header = [0; HEADER];
+    header[..8].copy_from_slice(tag);
+    header[8..16].copy_from_slice(&generation.to_le_bytes());
+    header[16..24].copy_from_slice(&(plain.len() as u64).to_le_bytes());
+    let mut key = Zeroizing::new([0; 32]);
+    OsRng
+        .try_fill_bytes(key.as_mut())
+        .map_err(|_| Error::Randomness)?;
+    let cipher = ChaCha20Poly1305::new_from_slice(key.as_ref()).map_err(|_| Error::Integrity)?;
+    // This fresh key is used exactly once, so its all-zero nonce is unique.
+    cipher
+        .encrypt_in_place(Nonce::from_slice(&[0; 12]), &header, &mut *plain)
+        .map_err(|_| Error::Authentication)?;
+    let mut digest = Sha256::new();
+    digest.update(header);
+    digest.update(plain.as_slice());
+    let digest = digest.finalize().into();
+    atomic_publish(path, &header, &plain)?;
+    Ok(TrustedCheckpoint {
+        generation,
+        digest,
+        key,
+        snapshot_bytes: total,
+    })
+}
+
+/// Check the snapshot at `path` against its trusted handle and store `tag`,
+/// then return the authenticated plaintext and its generation. The caller must
+/// still validate the decoded contents.
+pub(crate) fn open_snapshot(
+    path: &Path,
+    tag: &[u8; 8],
+    trusted: &TrustedCheckpoint,
+) -> Result<(Zeroizing<Vec<u8>>, u64), Error> {
+    let mut file = File::open(path).map_err(io_error)?;
+    if file.metadata().map_err(io_error)?.len() != trusted.snapshot_bytes as u64
+        || trusted.snapshot_bytes > MAX_SNAPSHOT_BYTES
+    {
+        return Err(Error::Authentication);
+    }
+    let mut bytes = Zeroizing::new(vec![0; trusted.snapshot_bytes]);
+    file.read_exact(&mut bytes).map_err(io_error)?;
+    let mut extra = [0];
+    if file.read(&mut extra).map_err(io_error)? != 0 {
+        return Err(Error::Authentication);
+    }
+    if Sha256::digest(bytes.as_slice()).as_slice() != trusted.digest {
+        return Err(Error::Authentication);
+    }
+    let header = bytes[..HEADER].to_vec();
+    if header[..8] != tag[..]
+        || header[8..16] != trusted.generation.to_le_bytes()
+        || header[24..32] != [0; 8]
+        || u64::from_le_bytes(header[16..24].try_into().unwrap())
+            != (bytes.len() - HEADER - 16) as u64
+    {
+        return Err(Error::Authentication);
+    }
+    // Move ciphertext into a bounded buffer. Clear the outer copy promptly.
+    let mut plain = Zeroizing::new(bytes[HEADER..].to_vec());
+    drop(bytes);
+    let cipher =
+        ChaCha20Poly1305::new_from_slice(trusted.key.as_ref()).map_err(|_| Error::Integrity)?;
+    cipher
+        .decrypt_in_place(Nonce::from_slice(&[0; 12]), &header, &mut *plain)
+        .map_err(|_| Error::Authentication)?;
+    Ok((plain, trusted.generation))
+}
+
 fn put(bytes: &mut Vec<u8>, value: u64) {
     bytes.extend_from_slice(&value.to_le_bytes());
 }

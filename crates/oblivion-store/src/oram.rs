@@ -1,4 +1,4 @@
-mod recovery;
+pub(crate) mod recovery;
 use crate::{Backend, Config, Error};
 use chacha20poly1305::{
     ChaCha20Poly1305, KeyInit, Nonce,
