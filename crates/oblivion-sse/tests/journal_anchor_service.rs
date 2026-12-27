@@ -69,7 +69,7 @@ impl Drop for AnchorProcess {
 fn start_anchor(root: &Path) -> AnchorProcess {
     let socket = root.join("anchor.sock");
     let executable = std::env::current_exe().unwrap();
-    let mut child = Command::new(executable)
+    let child = Command::new(executable)
         .args(["--exact", "anchor_service_child", "--nocapture"])
         .env(CHILD_MODE_ENV, "1")
         .env(ROOT_ENV, root)
@@ -78,16 +78,18 @@ fn start_anchor(root: &Path) -> AnchorProcess {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
+    // Guard the child before the readiness loop so that a timeout or panic kills and reaps it.
+    let mut anchor = AnchorProcess { child, socket };
 
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if let Some(status) = child.try_wait().unwrap() {
+        if let Some(status) = anchor.child.try_wait().unwrap() {
             panic!("anchor child exited before readiness: {status}");
         }
-        if let Ok(mut anchor) = UnixAnchorClient::sse_journal(&socket, "integration-index")
-            && anchor.load().is_ok()
+        if let Ok(mut client) = UnixAnchorClient::sse_journal(&anchor.socket, "integration-index")
+            && client.load().is_ok()
         {
-            return AnchorProcess { child, socket };
+            return anchor;
         }
         assert!(
             Instant::now() < deadline,

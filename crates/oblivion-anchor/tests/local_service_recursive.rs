@@ -1,5 +1,8 @@
 #![cfg(unix)]
 
+mod common;
+
+use common::ChildGuard;
 use oblivion_anchor::UnixAnchorClient;
 use oblivion_store::{
     CheckpointAnchor, MemoryBackend, RECURSIVE_DEFAULT_STASH_LIMIT, RecursiveOram,
@@ -31,20 +34,22 @@ fn recursive_anchor_restart_restores_state() {
     std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600)).unwrap();
 
     let spawn_service = || {
-        Command::new(env!("CARGO_BIN_EXE_oblivion-anchor"))
-            .args([
-                "serve",
-                socket.to_str().unwrap(),
-                database.to_str().unwrap(),
-                key_file.to_str().unwrap(),
-                "0600",
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap()
+        ChildGuard(
+            Command::new(env!("CARGO_BIN_EXE_oblivion-anchor"))
+                .args([
+                    "serve",
+                    socket.to_str().unwrap(),
+                    database.to_str().unwrap(),
+                    key_file.to_str().unwrap(),
+                    "0600",
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
     };
-    let wait_until_ready = |service: &mut std::process::Child| {
+    let wait_until_ready = |service: &mut ChildGuard| {
         for _ in 0..500 {
             if socket.exists() {
                 return;

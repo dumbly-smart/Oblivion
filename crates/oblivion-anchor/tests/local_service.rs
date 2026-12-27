@@ -1,14 +1,63 @@
 #![cfg(unix)]
 
+mod common;
+
+use common::ChildGuard;
 use oblivion_anchor::{Error, UnixAnchorClient};
 use oblivion_registry::{RegistryCatalogAnchor, RegistryCatalogState, RegistryVersionAnchor};
 use oblivion_store::{CheckpointAnchor, Config, FileBackend, PathOram, TrustedCheckpoint};
 use std::{
     os::unix::fs::PermissionsExt,
+    path::Path,
     process::{Command, Stdio},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+/// Polls for `socket` and returns an error on timeout or early child exit.
+fn wait_for_socket(service: &mut ChildGuard, socket: &Path, attempts: u32) -> Result<(), String> {
+    for _ in 0..attempts {
+        if socket.exists() {
+            return Ok(());
+        }
+        if let Some(status) = service.try_wait().map_err(|error| error.to_string())? {
+            return Err(format!("anchor service exited before readiness: {status}"));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    Err("anchor service did not create its Unix socket".to_owned())
+}
+
+#[test]
+fn startup_timeout_kills_and_reaps_guarded_child() {
+    let socket = std::env::temp_dir().join(format!(
+        "oblivion-anchor-never-ready-{}.sock",
+        std::process::id()
+    ));
+    let mut service = ChildGuard(
+        Command::new("sleep")
+            .arg("30")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let pid = service.id();
+    let error = wait_for_socket(&mut service, &socket, 5).unwrap_err();
+    assert!(
+        error.contains("did not create"),
+        "unexpected error: {error}"
+    );
+    assert!(
+        Path::new(&format!("/proc/{pid}")).exists(),
+        "child must still be running before the guard drops"
+    );
+    drop(service);
+    assert!(
+        !Path::new(&format!("/proc/{pid}")).exists(),
+        "guard drop must kill and reap the timed-out child"
+    );
+}
 
 #[test]
 fn cli_service_runs_as_process_with_restricted_socket_and_persistent_registry_cas() {
@@ -27,18 +76,20 @@ fn cli_service_runs_as_process_with_restricted_socket_and_persistent_registry_ca
     std::fs::write(&key_file, [0x38; 32]).unwrap();
     std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600)).unwrap();
 
-    let mut service = Command::new(env!("CARGO_BIN_EXE_oblivion-anchor"))
-        .args([
-            "serve",
-            socket.to_str().unwrap(),
-            database.to_str().unwrap(),
-            key_file.to_str().unwrap(),
-            "0600",
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut service = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_oblivion-anchor"))
+            .args([
+                "serve",
+                socket.to_str().unwrap(),
+                database.to_str().unwrap(),
+                key_file.to_str().unwrap(),
+                "0600",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
 
     let mut ready = false;
     for _ in 0..500 {
@@ -249,20 +300,22 @@ fn cli_service_restart_recovers_a_real_path_oram_checkpoint() {
     std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600)).unwrap();
 
     let spawn_service = || {
-        Command::new(env!("CARGO_BIN_EXE_oblivion-anchor"))
-            .args([
-                "serve",
-                socket.to_str().unwrap(),
-                database.to_str().unwrap(),
-                key_file.to_str().unwrap(),
-                "0600",
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap()
+        ChildGuard(
+            Command::new(env!("CARGO_BIN_EXE_oblivion-anchor"))
+                .args([
+                    "serve",
+                    socket.to_str().unwrap(),
+                    database.to_str().unwrap(),
+                    key_file.to_str().unwrap(),
+                    "0600",
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
     };
-    let wait_until_ready = |service: &mut std::process::Child| {
+    let wait_until_ready = |service: &mut ChildGuard| {
         for _ in 0..500 {
             if socket.exists() {
                 return;
