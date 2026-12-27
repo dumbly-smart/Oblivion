@@ -151,7 +151,7 @@ All three jobs in [hosted run 39971009249](https://github.com/dumbly-smart/Obliv
 | A05 | Burst sensitivity and identity-independent fixed-capacity cold starts | Complete, simulation scope | A20 compares four workload families and fixed prewarmed capacity with actual simulator waiting/readiness/cold-start events. Burst SLO failures are explicit; no measured cloud cold-start distribution or real worker pool is claimed. |
 | A06 | Real prewarmed runtime pool / Kubernetes | Extension | Fixed initial capacity is implemented in the selected simulator. K1 adds an opt-in single-use ready-instance pool to the executor (default 0, `set_ready_instances`, [EXEC_READY_POOL_20261226.md](EXEC_READY_POOL_20261226.md)). Refill fits the padded interval, but no guest-window gain is measured on this workload. Real runtime provisioning is optional; Kubernetes is explicitly outside the roadmap scope. |
 | A07 | Synthetic or licensed real arrival trace input | Complete selected synthetic study | The roadmap permits synthetic Zipf/diurnal/burst inputs when no verified real trace is imported. A20 records those inputs; a validated CSV importer exists. A future external trace requires separate source/license provenance. A2 adds one Azure Functions 2019 five-minute window (CC-BY-4.0; archive SHA-256 `aff8b3ca…`) through the validated importer. The window offers about 29 times the configured simulator capacity, so every policy saturates and the run does not compare policies. See [AUTOSCALER_AZURE_20261226.md](AUTOSCALER_AZURE_20261226.md). |
-| A08 | Formal privacy for noisy policy | Extension | Noise remains an engineering policy input; no adjacency, sensitivity, epsilon/delta or composition guarantee is claimed. |
+| A08 | Formal privacy for noisy policy | Extension; opt-in simulator policy only | The legacy `noisy` policy remains engineering noise with no formal guarantee. The optional `dp_laplace` policy (`research/simulation/scaler.py`) states its adjacency, sensitivity and an (epsilon, delta) bound composed over a fixed horizon. The bound covers only the simulator's count/event observer and is conditional on independent uniform random bits; seeded artifacts have no DP guarantee ([AUTOSCALER_DP.md](AUTOSCALER_DP.md)). Accounting exists per artifact and, when the opt-in ledger is used, across runs ([PRIVACY_LEDGER.md](PRIVACY_LEDGER.md)). There is no deployed autoscaler and no independent review. |
 
 ## L7: Attacks and evaluation (§8, weeks 7/11)
 
@@ -168,7 +168,7 @@ All three jobs in [hosted run 39971009249](https://github.com/dumbly-smart/Obliv
 | H09 | Positive-control-first, fixed seeds and one-command reproducibility | Complete | Component, SSE, execution and joint analyses gate interpretation on successful leaky controls. Unvalidated packet classifier removed and historical outputs excluded in T22; adapters do not create fresh evidence |
 | H10 | No train/test related-session leakage; proper uncertainty clustering | Complete | L20 independent profiling/target sessions and equal-weight whole-trial bootstrap; original smoke session bootstrap explicitly superseded |
 | H11 | Realistic document corpus and auxiliary-knowledge sensitivity | Complete, bounded | C23 licensed text associations, 30 conditional resamples and paired drift intervals. All auxiliary documents are disjoint from target; baseline and drift pools are disjoint, while two drift views may overlap each other. Queries remain synthetic IID, not real human searches. |
-| H12 | MI estimate if bits are reported | Not applicable | No empirical bits or zero-bit claim is reported; chosen attack success and uncertainty are the privacy metrics. An MI estimator is conditional future work. |
+| H12 | MI estimate if bits are reported | Complete, bounded; post-hoc | Attack success and uncertainty remain the privacy metrics. A permutation-corrected plug-in estimate (`research/analysis/prediction_information.py`, `2ea7f479d`) reports bits for one classifier's predictions in the ORAM operation-type study, with controls ([PREDICTION_INFORMATION_20261226.md](PREDICTION_INFORMATION_20261226.md)). It is not an upper bound on leakage, and other prediction sets were not analysed. No zero-bit claim is made. |
 
 ## Integration, benchmarks, ablations and final delivery (§9–11)
 
@@ -205,7 +205,7 @@ The implementation and selected empirical-artifact rows now have bounded evidenc
 
 Possible weak ORAM timing inference, complete semantic-beacon presence recovery, burst/overload SLO failures, increased matrix-PIR response traffic and historical instrumentation/control failures remain visible outcomes. An investigation can be complete while a desirable privacy/performance target is unmet. See `COMPLETION_AUDIT.md` for the primary numbered roadmap crosswalk and explicit human-context versus selected-software boundaries.
 
-Hardware TEE/attestation, formal DP, recursive maps, a native Circuit replacement, DPF/native single-server runtime selection, rollback-resistant/backward-private SSE, real cloud provisioning and durable application side effects are unselected extensions or deployment obligations. Genuine Circuit reference and square-root PIR are implemented and must not still be listed as absent optional work. No external-anchor or public-demo known-schedule limitation is silently converted into a completed confidentiality claim.
+Hardware TEE/attestation, formal DP for the runtime, a native Circuit replacement, DPF/native single-server runtime selection, rollback-resistant/backward-private SSE, real cloud provisioning and durable application side effects are unselected extensions or deployment obligations. Recursive maps (O11), DPF PIR (P07), DP cover (B07) and client-filtered SSE deletion (S10) exist as libraries within the limits in their rows. None is a runtime default; only the recursive store can be selected in the runtime, with `OBLIVION_ORAM_STORE=recursive`. Genuine Circuit reference and square-root PIR are implemented and must not still be listed as absent optional work. No external-anchor or public-demo known-schedule limitation is silently converted into a completed confidentiality claim.
 
 ## Open-row classification (2026-12-26)
 
@@ -223,7 +223,7 @@ changes status by this classification.
 | B07 | a, b, c | DP cover design, library and controlled study done (C1-C4); runtime integration with a trusted noiser and independent review (c) |
 | A06 | a, c | Ready-instance pool (a, K1); cloud capacity and cold start (c) |
 | A07 | b, c | Azure trace scenario (b; A1-A2 done, window overloads the simulator, band-window redesign `95e41c6af`); real presence traces (c) |
-| A08 | a | Covered by the bounded-DP cover mechanism when it lands (C1-C3) |
+| A08 | a | The bounded-DP cover mechanism is done as a batching library (C1-C3, row B07); it does not cover the autoscaler. The simulator's opt-in `dp_laplace` policy has its own conditional bound and accounting (row A08 above) |
 | S10 | a, b | Deletion construction and oracle (a, S1-S3); inference study (b, S4) |
-| H12 | b | Permutation-corrected information estimate (M1) |
+| H12 | none | Permutation-corrected information estimate done (`2ea7f479d`; status above) |
 | O08 | b | Operation-type inference study (O1-O3) |
