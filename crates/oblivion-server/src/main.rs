@@ -3,6 +3,7 @@ mod discovery;
 mod open_loop;
 mod pipeline;
 mod secure_pir;
+mod worker_store;
 use oblivion_pir::{Database, wire};
 use std::{io::Write, net::TcpListener, path::Path};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;

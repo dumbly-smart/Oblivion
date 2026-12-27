@@ -2,6 +2,7 @@ use crate::{
     Result,
     discovery::{Discovery, NAMES},
     secure_pir,
+    worker_store::{ORAM_STORE_ENV, StoreKind, WorkerStore},
 };
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use oblivion_anchor::{TlsRegistryCatalogAnchor, mtls_client_config_from_pem};
@@ -10,7 +11,7 @@ use oblivion_exec::{Class, Executor, Namespace, Status};
 use oblivion_pir::{QueryPair, recover};
 use oblivion_registry::{Record, SignedRegistry, VerifiedRegistry};
 use oblivion_server::invocation::{sign_request, verify_request};
-use oblivion_store::{Config, MemoryBackend, PathOram, TrustedCheckpoint};
+use oblivion_store::{Config, TrustedCheckpoint};
 use rand::{RngCore, rngs::OsRng};
 use sha2::{Digest, Sha256};
 use std::{
@@ -35,6 +36,8 @@ use oblivion_anchor::{
 };
 #[cfg(unix)]
 use oblivion_store::{CheckpointAnchor, CheckpointAnchorRecord};
+#[cfg(test)]
+use oblivion_store::{MemoryBackend, PathOram};
 
 const SOURCES: [&[u8]; 5] = [
     include_bytes!("../../../examples/wasm-functions/echo.wat"),
@@ -45,7 +48,7 @@ const SOURCES: [&[u8]; 5] = [
 ];
 
 struct WorkerState {
-    store: Arc<Mutex<PathOram<MemoryBackend>>>,
+    store: Arc<Mutex<WorkerStore>>,
     #[cfg(unix)]
     durable: Option<DurableState>,
 }
@@ -223,10 +226,11 @@ impl InvocationAnchor {
 
 impl WorkerState {
     fn new(output: &Path) -> Result<Self> {
+        let kind = StoreKind::parse(std::env::var_os(ORAM_STORE_ENV).as_deref())?;
         let config = Config::new(8, 64)?;
         #[cfg(unix)]
         if let Some(anchor) = InvocationAnchorConfig::from_environment()? {
-            return Self::durable(output, config, anchor);
+            return Self::durable(output, kind, config, anchor);
         }
         #[cfg(not(unix))]
         if std::env::var_os("OBLIVION_ANCHOR_SOCKET").is_some()
@@ -245,7 +249,7 @@ impl WorkerState {
         {
             return Err("durable invocation anchors require Unix filesystem permissions".into());
         }
-        let store = PathOram::new(config, MemoryBackend::default())?;
+        let store = WorkerStore::new(kind, config)?;
         Ok(Self {
             store: Arc::new(Mutex::new(store)),
             #[cfg(unix)]
@@ -256,6 +260,7 @@ impl WorkerState {
     #[cfg(unix)]
     fn durable(
         _output: &Path,
+        kind: StoreKind,
         config: Config,
         anchor_config: InvocationAnchorConfig,
     ) -> Result<Self> {
@@ -375,13 +380,13 @@ impl WorkerState {
                 }
                 (path, false)
             };
-            let restored = PathOram::restore(&snapshot, &trusted, MemoryBackend::default());
+            let restored = WorkerStore::restore(kind, &snapshot, &trusted);
             if copied_to_private {
                 remove_snapshot(&snapshot)?;
             }
             restored?
         } else {
-            PathOram::new(config, MemoryBackend::default())?
+            WorkerStore::new(kind, config)?
         };
         if shared_snapshots.is_some() {
             // This is private worker staging, so stale local files may be
@@ -484,7 +489,7 @@ impl DurableState {
 
     fn finish(
         &mut self,
-        store: &mut PathOram<MemoryBackend>,
+        store: &mut WorkerStore,
         invocation: &oblivion_anchor::SignedInvocationId,
         response: &[u8; PAYLOAD_BYTES],
         loaded_receipt: Option<&InvocationReceipt>,
