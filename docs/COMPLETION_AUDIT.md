@@ -23,12 +23,12 @@ document. Nothing here is a runtime default change or a deployment claim.
 | Registry inclusion proofs (P06, plan I1) | Complete as a library | `3a53fe3e4`; 21 tests in `crates/oblivion-registry/tests/inclusion.rs`; [REGISTRY.md](REGISTRY.md) | Runtime uses the full catalog. Proofs reveal position and length |
 | Prewarmed instance pool (A06, plan K1) | Complete as an opt-in option, default 0 | `bdba5f597`; 8 tests in `crates/oblivion-exec/tests/ready.rs`; [measurement](EXEC_READY_POOL_20261226.md) | Refill fits the padded interval; no guest-window gain measured on this workload |
 | Two-server DPF PIR (P07, plan F1) | Opt-in library | `6c783a435`; tests in `crates/oblivion-pir/tests/dpf.rs` and `dpf_vector.rs`; [DPF decision](DPF_PIR_DECISION.md) | Not used by the runtime. Computational privacy that needs non-collusion. Seeds come from prio's internal RNG. No independent cryptographic review |
-| Azure Functions 2019 trace (A07, plan A1-A2) | Converter and one window run | `67808e6b3`, `3b869b7f3`, [run record](AUTOSCALER_AZURE_20261226.md) | Hypothetical prices, assumed arrival times inside each minute. Window overloads the simulator, so no policy comparison |
+| Azure Functions 2019 trace (A07, plan A1-A2) | Converter and two window runs | `67808e6b3`, `3b869b7f3`, [run record](AUTOSCALER_AZURE_20261226.md) | Hypothetical prices, assumed arrival times inside each minute. Window overloads the simulator, so no policy comparison. The band-window redesign (`95e41c6af`; [results](AZURE_BAND_REDESIGN_RESULTS_20261227.md)) compares policies at three load regimes |
 | Earlier plan steps closed in this series | Complete | P1 `8407f5072`, P2 `1e8463845`, P4 `22fe0700e`, W1-W3 `f38683642`, `8992c266b`, `417c31b78`, S1-S4 `f54bf84c5` to `b2b15b4c2`, O1-O3 `331da6f01` to `b78a61795`, M1 `2ea7f479d` | As recorded in each report |
 | Final validation at `cbf581fe1` | Passed | [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md), section 2026-12-26 extension closure | Validates committed source only; documentation commits are outside the source digest |
 
 Deployment-dependent items (class c in [NEXT_STEPS.md](NEXT_STEPS.md)) remain
-open with their missing resources. One owner decision remains: whether to redesign the Azure window.
+open with their missing resources. The Azure window redesign was run on 2026-12-27: protocol frozen in `e603b9cb6`, results in [AZURE_BAND_REDESIGN_RESULTS_20261227.md](AZURE_BAND_REDESIGN_RESULTS_20261227.md).
 
 Added 2026-12-27: the separate owner decision on the opt-in runtime mode for the
 recursive store is made. Steps 9-13 of the

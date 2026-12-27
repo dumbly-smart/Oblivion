@@ -233,8 +233,8 @@ externally visible request/response boundary under a frozen protocol.
    (see [COMPLETION_AUDIT.md](docs/COMPLETION_AUDIT.md) and
    [REPORTS.md](REPORTS.md)). The DPF PIR backend is an opt-in library (`6c783a435`).
    The owner accepted the MPL-2.0 licence of `prio` on 2026-12-27. Its independent
-   cryptographic review is still open. One owner decision remains: whether the
-   Azure window should be redesigned, since the chosen window overloads the
+   cryptographic review is still open. The Azure window redesign ran on 2026-12-27
+   (protocol `e603b9cb6`, results `95e41c6af`); the first window overloads the
    simulator. Deployment-dependent items stay open in
    [docs/NEXT_STEPS.md](docs/NEXT_STEPS.md), preserving the threat model.
 

@@ -262,5 +262,5 @@ party mapping, the byte-level-only corruption test, the RNG failure modes and th
 wording of "optional". The fix commit addresses each one. The review found no
 correctness or index-privacy defect.
 
-Still open: independent cryptographic review of this module. The owner's decision on
-the Azure window is separate.
+Still open: independent cryptographic review of this module. The Azure window redesign is a
+separate experiment ([results](AZURE_BAND_REDESIGN_RESULTS_20261227.md)).

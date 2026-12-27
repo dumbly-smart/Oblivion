@@ -32,7 +32,7 @@ used by the runtime by default.
 | --- | --- | --- |
 | ORAM operation-type inference | Done: operation-revealing control `331da6f01`, preregistration `657249f7b`, collector and report `bf743bd24` and `b78a61795` | O1-O3 |
 | Mutual-information estimate | Done: `2ea7f479d` (controls, identity 1 bit, independent about 0) | M1 |
-| Azure function trace through the simulator | Done: converter `67808e6b3`; one five-minute window run `3b869b7f3`, which overloads the configured capacity, so the run does not compare policies. See [AUTOSCALER_AZURE_20261226.md](AUTOSCALER_AZURE_20261226.md) | A1-A2 |
+| Azure function trace through the simulator | Done: converter `67808e6b3`; one five-minute window run `3b869b7f3`, which overloads the configured capacity, so the run does not compare policies. The band-window redesign (`95e41c6af`; [results](AZURE_BAND_REDESIGN_RESULTS_20261227.md)) compares policies at three load regimes. See [AUTOSCALER_AZURE_20261226.md](AUTOSCALER_AZURE_20261226.md) | A1-A2 |
 | SSE deletion inference | Done: `bd5f73016`, [report](IMPLEMENTATION_STATUS.md) at `b2b15b4c2` | S4 |
 | DP cover load inference and cost | Done: preregistration `a3c016175`, collector and analyzer `2fcb2353b`, report `7601ff9a3` ([DP_COVER_EVALUATION_20261226.md](DP_COVER_EVALUATION_20261226.md)) | C4 |
 

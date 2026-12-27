@@ -222,7 +222,7 @@ changes status by this classification.
 | P07 | c | DPF opt-in library exists (F1); independent cryptographic review of it (c); YPIR CPU and non-collusion in practice (c) |
 | B07 | a, b, c | DP cover design, library and controlled study done (C1-C4); runtime integration with a trusted noiser and independent review (c) |
 | A06 | a, c | Ready-instance pool (a, K1); cloud capacity and cold start (c) |
-| A07 | b, c | Azure trace scenario (b; A1-A2 done, window overloads the simulator, redesign is a decision); real presence traces (c) |
+| A07 | b, c | Azure trace scenario (b; A1-A2 done, window overloads the simulator, band-window redesign `95e41c6af`); real presence traces (c) |
 | A08 | a | Covered by the bounded-DP cover mechanism when it lands (C1-C3) |
 | S10 | a, b | Deletion construction and oracle (a, S1-S3); inference study (b, S4) |
 | H12 | b | Permutation-corrected information estimate (M1) |

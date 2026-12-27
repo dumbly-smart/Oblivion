@@ -165,4 +165,12 @@ defaults, and deployment items stay open in [NEXT_STEPS.md](docs/NEXT_STEPS.md).
 - **Azure Functions 2019 window (simulator):** [run record](docs/AUTOSCALER_AZURE_20261226.md).
   The chosen five-minute window offers about 29 times the configured capacity,
   so the run does not compare policies.
+- **Azure band-window redesign (simulator):** [results](docs/AZURE_BAND_REDESIGN_RESULTS_20261227.md),
+  [protocol](docs/AZURE_BAND_REDESIGN_PROTOCOL_20261227.md), and raw output in
+  `experiments/results/scaler-azure-band-20261227/`. Three load regimes from one
+  window; only the 1.01x regime separates the adaptive policies, by 0.015.
 - **Two-server DPF PIR (opt-in library):** [decision note](docs/DPF_PIR_DECISION.md) and code in `crates/oblivion-pir/src/dpf.rs`. The owner accepted the MPL-2.0 licence of `prio` on 2026-12-27. It is not used by the runtime, and it has no independent cryptographic review.
+- **DPF PIR timing (opt-in library):** [timing results](docs/DPF_TIMING_RESULTS_20261227.md),
+  [protocol](docs/DPF_TIMING_PROTOCOL_20261227.md), and raw data in
+  `experiments/results/dpf-timing-20261227/`. In-process, one query at a time, on one
+  pinned CPU; no network, TLS or concurrent load, and not a throughput result.

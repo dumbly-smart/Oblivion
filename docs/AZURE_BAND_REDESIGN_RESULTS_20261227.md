@@ -81,8 +81,9 @@ counts at 1.42x match the earlier saturated run.
 The protocol says a regime distinguishes the policies if the largest SLO
 difference between any two policies is at least 0.01.
 
-Taken literally, all three regimes pass, but only because the `fixed` policy is
-in the comparison. Its SLO violation rate is about 0.99 in every regime, against
+Taken literally, regimes 050 and 100 pass, but only because the `fixed` policy is
+in the comparison. Regime 150 fails: all five policies read 0.99956, a spread of
+0.00000. Its SLO violation rate is about 0.99 in every regime, against
 0.00241 to 0.99956 for the others. The adaptive-only spreads are:
 
 | Regime | Largest SLO difference, all policies | Largest SLO difference, adaptive only |
