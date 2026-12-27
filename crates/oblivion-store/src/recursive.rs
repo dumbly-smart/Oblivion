@@ -205,55 +205,7 @@ impl<B: Backend> RecursiveOram<B> {
         stash_limit: usize,
         backend: B,
     ) -> Result<Self, Error> {
-        if !(1..=MAX_BLOCKS).contains(&blocks)
-            || !(1..=MAX_BLOCK_BYTES).contains(&block_bytes)
-            || !(1..=(1 << 20)).contains(&stash_limit)
-        {
-            return Err(Error::Configuration);
-        }
-        let mut seed = Zeroizing::new([0u8; 32]);
-        OsRng
-            .try_fill_bytes(seed.as_mut())
-            .map_err(|_| Error::Randomness)?;
-        let mut map_levels = 0_usize;
-        while blocks.div_ceil(1 << (MAP_FANOUT_LOG as usize * map_levels)) > TOP_LIMIT {
-            map_levels += 1;
-        }
-        let top_len = blocks.div_ceil(1 << (MAP_FANOUT_LOG as usize * map_levels));
-        let mut levels = Vec::with_capacity(map_levels + 1);
-        let mut base = 0_usize;
-        for index in 0..=map_levels {
-            let (count, payload) = if index == 0 {
-                (blocks, block_bytes)
-            } else {
-                (
-                    blocks.div_ceil(1 << (MAP_FANOUT_LOG as usize * index)),
-                    MAP_PAYLOAD,
-                )
-            };
-            let leaves = count.next_power_of_two();
-            let key = level_key(&seed, index as u32)?;
-            let level = Level {
-                index: index as u32,
-                domain: domain_string(index as u32)?,
-                payload,
-                blocks: count,
-                leaves,
-                height: leaves.trailing_zeros() as usize,
-                base,
-                cipher: ChaCha20Poly1305::new_from_slice(key.as_ref())
-                    .map_err(|_| Error::Configuration)?,
-                key,
-                nonce: 0,
-                root_version: 0,
-                stash: BTreeMap::new(),
-                max_stash: 0,
-            };
-            base = base
-                .checked_add(2 * leaves - 1)
-                .ok_or(Error::Configuration)?;
-            levels.push(level);
-        }
+        let (levels, top_len) = fresh_levels(blocks, block_bytes, stash_limit)?;
         let mut store = Self {
             backend,
             levels,
@@ -608,6 +560,77 @@ fn audit<T: AsRef<[u8]>>(
         return Err(Error::Integrity);
     }
     Ok(())
+}
+
+/// Checks the configuration and derives the geometry: one empty, unused level per tree
+/// and the length of the top map. `key` gives the bucket key of each level.
+fn build_levels(
+    blocks: usize,
+    block_bytes: usize,
+    stash_limit: usize,
+    mut key: impl FnMut(u32) -> Result<Zeroizing<[u8; 32]>, Error>,
+) -> Result<(Vec<Level>, usize), Error> {
+    if !(1..=MAX_BLOCKS).contains(&blocks)
+        || !(1..=MAX_BLOCK_BYTES).contains(&block_bytes)
+        || !(1..=(1 << 20)).contains(&stash_limit)
+    {
+        return Err(Error::Configuration);
+    }
+    let mut map_levels = 0_usize;
+    while blocks.div_ceil(1 << (MAP_FANOUT_LOG as usize * map_levels)) > TOP_LIMIT {
+        map_levels += 1;
+    }
+    let top_len = blocks.div_ceil(1 << (MAP_FANOUT_LOG as usize * map_levels));
+    let mut levels = Vec::with_capacity(map_levels + 1);
+    let mut base = 0_usize;
+    for index in 0..=map_levels {
+        let (count, payload) = if index == 0 {
+            (blocks, block_bytes)
+        } else {
+            (
+                blocks.div_ceil(1 << (MAP_FANOUT_LOG as usize * index)),
+                MAP_PAYLOAD,
+            )
+        };
+        let leaves = count.next_power_of_two();
+        let key = key(index as u32)?;
+        let level = Level {
+            index: index as u32,
+            domain: domain_string(index as u32)?,
+            payload,
+            blocks: count,
+            leaves,
+            height: leaves.trailing_zeros() as usize,
+            base,
+            cipher: ChaCha20Poly1305::new_from_slice(key.as_ref())
+                .map_err(|_| Error::Configuration)?,
+            key,
+            nonce: 0,
+            root_version: 0,
+            stash: BTreeMap::new(),
+            max_stash: 0,
+        };
+        base = base
+            .checked_add(2 * leaves - 1)
+            .ok_or(Error::Configuration)?;
+        levels.push(level);
+    }
+    Ok((levels, top_len))
+}
+
+/// `build_levels` with every key derived from a new random seed, which is then dropped.
+fn fresh_levels(
+    blocks: usize,
+    block_bytes: usize,
+    stash_limit: usize,
+) -> Result<(Vec<Level>, usize), Error> {
+    let mut seed = Zeroizing::new([0u8; 32]);
+    OsRng
+        .try_fill_bytes(seed.as_mut())
+        .map_err(|_| Error::Randomness)?;
+    build_levels(blocks, block_bytes, stash_limit, |level| {
+        level_key(&seed, level)
+    })
 }
 
 fn domain_string(level: u32) -> Result<[u8; DOMAIN_LEN], Error> {

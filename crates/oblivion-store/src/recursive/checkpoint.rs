@@ -15,8 +15,10 @@
 //!
 //! Stash slots are padded, so the length depends only on the configuration.
 
-use super::{EMPTY_ADDRESS, Level, RecursiveOram, audit};
-use crate::oram::recovery::{HEADER as SNAPSHOT_HEADER, put, seal_snapshot, validate_nonce};
+use super::{Block, EMPTY_ADDRESS, Level, RecursiveOram, audit, build_levels, fresh_levels};
+use crate::oram::recovery::{
+    Decoder, HEADER as SNAPSHOT_HEADER, open_snapshot, put, seal_snapshot, validate_nonce,
+};
 use crate::{Backend, Error, MAX_SNAPSHOT_BYTES, TrustedCheckpoint};
 use std::{collections::BTreeSet, path::Path};
 use zeroize::Zeroizing;
@@ -27,6 +29,9 @@ use zeroize::Zeroizing;
 const RECURSIVE_TAG: &[u8; 8] = b"OBLRSNP1";
 /// Authentication tag appended to the encrypted plaintext.
 const AEAD_TAG: usize = 16;
+/// Plaintext bytes of the configuration, and of the fixed-size state of one level.
+const CONFIG_BYTES: usize = 24;
+const LEVEL_BYTES: usize = 64;
 
 impl Level {
     fn bucket_count(&self) -> usize {
@@ -125,6 +130,133 @@ impl<B: Backend> RecursiveOram<B> {
         audit_image(&self.levels, &self.top, self.stash_limit, &plain[buckets..])?;
         Ok(plain)
     }
+
+    /// Rebuilds a controller from the snapshot at `path` and its trusted handle, and
+    /// writes every bucket to `backend` in index order. `backend` should be fresh: its
+    /// old contents are not read. Use only the latest handle, held in external trusted
+    /// storage. Rolling back both the handle and the snapshot is not detected.
+    ///
+    /// The whole snapshot is authenticated and audited before the first write. Contents,
+    /// leaves and versions are kept. Every bucket key is new, because the old controller
+    /// may have used more nonces after the checkpoint. On any error no controller is
+    /// returned, and a partly written backend must be discarded.
+    ///
+    /// Leaves are reused: if the old controller accessed a block after the checkpoint and
+    /// the restored one accesses it again, both read the same paths. A storage observer
+    /// of both sessions can link the two accesses.
+    pub fn restore(
+        path: impl AsRef<Path>,
+        trusted: &TrustedCheckpoint,
+        mut backend: B,
+    ) -> Result<Self, Error> {
+        let (plain, checkpoint_generation) = open_snapshot(path.as_ref(), RECURSIVE_TAG, trusted)?;
+        let mut reader = Decoder {
+            bytes: &plain,
+            offset: 0,
+        };
+        let (blocks, block_bytes, stash_limit) =
+            (reader.usize()?, reader.usize()?, reader.usize()?);
+        // The bounds in `build_levels` keep this small, whatever the plaintext says.
+        let (mut old, top_len) = build_levels(blocks, block_bytes, stash_limit, |index| {
+            let mut state = Decoder {
+                bytes: &plain,
+                offset: CONFIG_BYTES + LEVEL_BYTES * index as usize,
+            };
+            let mut key = Zeroizing::new([0; 32]);
+            key.copy_from_slice(state.take(32)?);
+            Ok(key)
+        })?;
+        if plain.len() != plaintext_bytes(&old, top_len, stash_limit)? {
+            return Err(Error::Integrity);
+        }
+        let top = decode_state(&mut reader, &mut old, top_len, stash_limit)?;
+        let buckets = &plain[reader.offset..];
+        audit_image(&old, &top, stash_limit, buckets)?;
+
+        // The old keys only decrypt from here on. New keys make it safe to restart every
+        // nonce counter at 0.
+        let (mut levels, _) = fresh_levels(blocks, block_bytes, stash_limit)?;
+        let mut rest = buckets;
+        for (old, new) in old.into_iter().zip(&mut levels) {
+            let (part, tail) = rest
+                .split_at_checked(old.bucket_count() * old.bucket_bytes())
+                .ok_or(Error::Integrity)?;
+            rest = tail;
+            // Versions in heap order: each bucket appends those of its two children.
+            let mut versions = vec![old.root_version];
+            for (heap, sealed) in part.chunks_exact(old.bucket_bytes()).enumerate() {
+                let version = versions[heap];
+                let body = old.open(heap, version, sealed)?;
+                let (left, right) = old.decode_header((heap + 1).ilog2() as usize, &body)?;
+                versions.extend([left, right]);
+                let sealed = new.seal(heap, version, &body)?;
+                backend.write_bucket(new.base + heap, &sealed)?;
+            }
+            new.root_version = old.root_version;
+            new.max_stash = old.max_stash;
+            new.stash = old.stash;
+        }
+        Ok(Self {
+            backend,
+            levels,
+            top,
+            stash_limit,
+            checkpoint_generation,
+            poisoned: false,
+        })
+    }
+}
+
+/// Decodes the per-level state and stashes into `levels`, whose keys are already set, and
+/// returns the top map. The caller has checked the plaintext length. Ranges that `audit`
+/// checks, such as addresses and leaves, are left to it.
+fn decode_state(
+    reader: &mut Decoder<'_>,
+    levels: &mut [Level],
+    top_len: usize,
+    stash_limit: usize,
+) -> Result<Vec<u32>, Error> {
+    let mut counts = Vec::with_capacity(levels.len());
+    for level in levels.iter_mut() {
+        reader.take(level.key.len())?;
+        level.nonce = reader.u64()?;
+        level.root_version = reader.u64()?;
+        level.max_stash = reader.usize()?;
+        counts.push(reader.usize()?);
+    }
+    for (level, count) in levels.iter_mut().zip(counts) {
+        let slots = level.stash_slots(stash_limit);
+        if count > slots {
+            return Err(Error::Integrity);
+        }
+        for slot in 0..slots {
+            let address = decode_u32(reader)?;
+            let leaf = decode_u32(reader)?;
+            let payload = reader.take(level.payload)?;
+            if slot >= count {
+                if address != EMPTY_ADDRESS || leaf != 0 || payload.iter().any(|b| *b != 0) {
+                    return Err(Error::Integrity);
+                }
+                continue;
+            }
+            // Strictly ascending, so no address repeats.
+            if level
+                .stash
+                .last_key_value()
+                .is_some_and(|(last, _)| *last >= address)
+            {
+                return Err(Error::Integrity);
+            }
+            let payload = Zeroizing::new(payload.to_vec());
+            level.stash.insert(address, Block { leaf, payload });
+        }
+    }
+    (0..top_len).map(|_| decode_u32(reader)).collect()
+}
+
+fn decode_u32(reader: &mut Decoder<'_>) -> Result<u32, Error> {
+    let bytes = reader.take(4)?.try_into().map_err(|_| Error::Integrity)?;
+    Ok(u32::from_le_bytes(bytes))
 }
 
 /// Exact plaintext length, or `Configuration` if the complete file would be over
@@ -132,13 +264,13 @@ impl<B: Backend> RecursiveOram<B> {
 fn plaintext_bytes(levels: &[Level], top_len: usize, stash_limit: usize) -> Result<usize, Error> {
     levels
         .iter()
-        .try_fold(24 + 4 * top_len, |total, level| {
+        .try_fold(CONFIG_BYTES + 4 * top_len, |total, level| {
             let stash = level
                 .stash_slots(stash_limit)
                 .checked_mul(8 + level.payload)?;
             let buckets = level.bucket_count().checked_mul(level.bucket_bytes())?;
             total
-                .checked_add(64)?
+                .checked_add(LEVEL_BYTES)?
                 .checked_add(stash)?
                 .checked_add(buckets)
         })
@@ -178,11 +310,10 @@ fn audit_image(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Block, UNASSIGNED};
+    use super::super::UNASSIGNED;
     use super::*;
-    use crate::oram::recovery::open_snapshot;
     use crate::{MemoryBackend, StorageDirection};
-    use rand::{RngCore, rngs::OsRng};
+    use rand::{Rng, RngCore, SeedableRng, rngs::OsRng, rngs::StdRng};
     use std::{fs, path::PathBuf};
 
     type Store = RecursiveOram<MemoryBackend>;
@@ -374,6 +505,130 @@ mod tests {
             assert!(store.is_poisoned());
             assert!(directory.is_empty());
             assert_eq!(store.checkpoint_generation, 0);
+        }
+    }
+
+    /// Everything a restore must keep: top map, then per level the root version, largest
+    /// stash, and each stash block's address, leaf and payload.
+    type LevelState = (u64, usize, Vec<(u32, u32, Vec<u8>)>);
+    fn kept_state(store: &Store) -> (Vec<u32>, Vec<LevelState>) {
+        let levels = store.levels.iter().map(|level| {
+            let stash = level.stash.iter();
+            let stash =
+                stash.map(|(address, block)| (*address, block.leaf, block.payload.to_vec()));
+            (level.root_version, level.max_stash, stash.collect())
+        });
+        (store.top.clone(), levels.collect())
+    }
+
+    #[track_caller]
+    fn assert_all_keys_differ(a: &Store, b: &Store) {
+        assert_eq!(a.levels.len(), b.levels.len());
+        for (a, b) in a.levels.iter().zip(&b.levels) {
+            assert_ne!(a.key[..], b.key[..]);
+        }
+    }
+
+    #[test]
+    fn restore_round_trip_preserves_state() {
+        for blocks in [8, 300, 1024] {
+            let directory = Directory::new();
+            let mut store = store(blocks);
+            let mut expected = vec![[0_u8; 64]; blocks];
+            // The last two blocks stay unwritten here.
+            for (address, value) in expected.iter_mut().enumerate().take(blocks - 2) {
+                *value = [(address % 255) as u8 + 1; 64];
+                store.write(address, value).unwrap();
+            }
+            if blocks == 8 {
+                // Without a map level, stash blocks can be added directly, so that the
+                // stash is never empty.
+                for (address, value) in expected.iter_mut().enumerate().skip(6) {
+                    *value = [(address % 255) as u8 + 1; 64];
+                    store.top[address] = 3;
+                    let block = Block {
+                        leaf: 3,
+                        payload: Zeroizing::new(value.to_vec()),
+                    };
+                    store.levels[0].stash.insert(address as u32, block);
+                }
+                let level = &mut store.levels[0];
+                level.max_stash = level.max_stash.max(level.stash.len());
+            }
+            store.checkpoint(directory.snapshot()).unwrap();
+            let trusted = store.checkpoint(directory.snapshot()).unwrap();
+            let kept = kept_state(&store);
+            // The old controller goes on, which must not affect the restored one.
+            store.write(0, &[0xEE; 64]).unwrap();
+
+            let restore =
+                || Store::restore(directory.snapshot(), &trusted, MemoryBackend::default());
+            let mut restored = restore().unwrap();
+            assert_eq!(kept_state(&restored), kept);
+            assert_eq!(restored.checkpoint_generation, 2);
+            assert_eq!(
+                (
+                    restored.blocks(),
+                    restored.block_bytes(),
+                    restored.stash_limit
+                ),
+                (blocks, 64, 128)
+            );
+            // One write of each bucket in global index order, and no reads.
+            let last = restored.levels.last().unwrap();
+            let total = last.base + last.bucket_count();
+            let trace = restored.backend.take_trace();
+            assert!(trace.iter().all(|e| e.direction == StorageDirection::Write));
+            assert!(trace.iter().map(|e| e.bucket).eq(0..total));
+            for level in &restored.levels {
+                assert_eq!(level.nonce, level.bucket_count() as u64);
+            }
+
+            let again = restore().unwrap();
+            assert_all_keys_differ(&store, &restored);
+            assert_all_keys_differ(&store, &again);
+            assert_all_keys_differ(&restored, &again);
+
+            restored.check_invariants().unwrap();
+            for (address, value) in expected.iter().enumerate() {
+                assert_eq!(restored.read(address).unwrap(), value);
+            }
+        }
+    }
+
+    #[test]
+    fn restore_oracle_across_levels() {
+        for (map_levels, blocks) in [(0, 8), (1, 300), (2, 1024)] {
+            let directory = Directory::new();
+            let mut rng = StdRng::seed_from_u64(blocks as u64);
+            let mut store = store(blocks);
+            assert_eq!(store.levels.len(), map_levels + 1);
+            let mut model = vec![[0_u8; 64]; blocks];
+            for generation in 1..=3 {
+                for _ in 0..100 {
+                    let address = rng.gen_range(0..blocks);
+                    if rng.gen_bool(0.6) {
+                        let mut value = [0; 64];
+                        rng.fill_bytes(&mut value);
+                        store.write(address, &value).unwrap();
+                        model[address] = value;
+                    } else {
+                        assert_eq!(store.read(address).unwrap(), model[address]);
+                    }
+                }
+                let trusted = store.checkpoint(directory.snapshot()).unwrap();
+                assert_eq!(trusted.generation(), generation);
+                // Lost with the old controller.
+                store.write(rng.gen_range(0..blocks), &[0xEE; 64]).unwrap();
+                store = Store::restore(directory.snapshot(), &trusted, MemoryBackend::default())
+                    .unwrap();
+            }
+            // Reading every block of the largest store would dominate the run time. The
+            // round-trip test does that.
+            for address in (0..blocks).step_by(blocks / 8) {
+                assert_eq!(store.read(address).unwrap(), model[address]);
+            }
+            store.check_invariants().unwrap();
         }
     }
 }

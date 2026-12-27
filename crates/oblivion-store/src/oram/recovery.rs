@@ -485,21 +485,21 @@ pub(crate) fn open_snapshot(
 pub(crate) fn put(bytes: &mut Vec<u8>, value: u64) {
     bytes.extend_from_slice(&value.to_le_bytes());
 }
-struct Decoder<'a> {
-    bytes: &'a [u8],
-    offset: usize,
+pub(crate) struct Decoder<'a> {
+    pub(crate) bytes: &'a [u8],
+    pub(crate) offset: usize,
 }
 impl<'a> Decoder<'a> {
-    fn take(&mut self, length: usize) -> Result<&'a [u8], Error> {
+    pub(crate) fn take(&mut self, length: usize) -> Result<&'a [u8], Error> {
         let end = self.offset.checked_add(length).ok_or(Error::Integrity)?;
         let bytes = self.bytes.get(self.offset..end).ok_or(Error::Integrity)?;
         self.offset = end;
         Ok(bytes)
     }
-    fn u64(&mut self) -> Result<u64, Error> {
+    pub(crate) fn u64(&mut self) -> Result<u64, Error> {
         Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
     }
-    fn usize(&mut self) -> Result<usize, Error> {
+    pub(crate) fn usize(&mut self) -> Result<usize, Error> {
         usize::try_from(self.u64()?).map_err(|_| Error::Integrity)
     }
 }
