@@ -17,7 +17,7 @@ use chacha20poly1305::{
 use hkdf::Hkdf;
 use rand::{RngCore, rngs::OsRng};
 use sha2::Sha256;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use zeroize::Zeroizing;
 
 /// Real slots per bucket. Matches the non-recursive store.
@@ -82,45 +82,6 @@ impl Level {
             return Err(Error::Integrity);
         }
         Ok((left, right))
-    }
-
-    fn decode_slots(
-        &self,
-        heap: usize,
-        depth: usize,
-        plain: &[u8],
-        seen: &mut BTreeSet<u32>,
-    ) -> Result<(), Error> {
-        let payload = self.payload;
-        let height = self.height;
-        let blocks = self.blocks;
-        let leaves = self.leaves;
-        for slot in 0..Z {
-            let at = HEADER + slot * (8 + payload);
-            let addr =
-                u32::from_le_bytes(plain[at..at + 4].try_into().map_err(|_| Error::Integrity)?);
-            let leaf = u32::from_le_bytes(
-                plain[at + 4..at + 8]
-                    .try_into()
-                    .map_err(|_| Error::Integrity)?,
-            );
-            if addr == EMPTY_ADDRESS {
-                if leaf != 0 || plain[at + 8..at + 8 + payload].iter().any(|b| *b != 0) {
-                    return Err(Error::Integrity);
-                }
-                continue;
-            }
-            if addr as usize >= blocks
-                || leaf as usize >= leaves
-                || node(leaf as usize, depth, height) != heap
-            {
-                return Err(Error::Integrity);
-            }
-            if !seen.insert(addr) {
-                return Err(Error::Integrity);
-            }
-        }
-        Ok(())
     }
 
     fn decode_slots_into(
@@ -342,35 +303,20 @@ impl<B: Backend> RecursiveOram<B> {
         }
     }
 
-    /// Authenticates every bucket of every level from its root and checks placement
-    /// and uniqueness. Expensive and PRIVATE: it reads the whole store.
+    /// Audits the whole controller state: every bucket of every level from its root, the
+    /// stash, and the position map. Expensive and PRIVATE: it reads the whole store.
     pub fn check_invariants(&mut self) -> Result<(), Error> {
         if self.poisoned {
             return Err(Error::Poisoned);
         }
-        let result = (0..self.levels.len()).try_for_each(|level| self.check_tree(level));
+        let backend = &mut self.backend;
+        let result = audit(&self.levels, &self.top, self.stash_limit, |bucket| {
+            backend.read_bucket(bucket)
+        });
         if result.is_err() {
             self.poisoned = true;
         }
         result
-    }
-
-    fn check_tree(&mut self, level: usize) -> Result<(), Error> {
-        let mut seen: BTreeSet<u32> = BTreeSet::new();
-        let mut pending = vec![(0_usize, self.levels[level].root_version)];
-        while let Some((heap, version)) = pending.pop() {
-            let depth = (usize::BITS - 1 - (heap + 1).leading_zeros()) as usize;
-            let global = self.levels[level].base + heap;
-            let sealed = self.backend.read_bucket(global)?;
-            let plain = self.levels[level].open(heap, version, &sealed)?;
-            let (left, right) = self.levels[level].decode_header(depth, &plain)?;
-            self.levels[level].decode_slots(heap, depth, &plain, &mut seen)?;
-            if 2 * heap + 1 < 2 * self.levels[level].leaves - 1 {
-                pending.push((2 * heap + 1, left));
-                pending.push((2 * heap + 2, right));
-            }
-        }
-        Ok(())
     }
 
     fn access(&mut self, address: usize, data: Option<&[u8]>) -> Result<Vec<u8>, Error> {
@@ -573,6 +519,81 @@ impl<B: Backend> RecursiveOram<B> {
     }
 }
 
+/// Checks the whole state against `read`, a source of sealed buckets by global index.
+/// Reads each bucket once, in index order. The version and root equality checks catch
+/// bugs; freshness rests on opening each bucket at the version its parent gives.
+fn audit<T: AsRef<[u8]>>(
+    levels: &[Level],
+    top: &[u32],
+    stash_limit: usize,
+    mut read: impl FnMut(usize) -> Result<T, Error>,
+) -> Result<(), Error> {
+    // Leaf of every block in the level below, or UNASSIGNED where the block is absent.
+    let mut below: Vec<u32> = Vec::new();
+    for level in levels {
+        if level.root_version != levels[0].root_version
+            || level.stash.len() > level.max_stash
+            || level.max_stash > stash_limit.min(level.blocks)
+        {
+            return Err(Error::Integrity);
+        }
+        let mut found = vec![UNASSIGNED; level.blocks];
+        // What this level's map blocks say about the level below. Data blocks say nothing.
+        let fanout = if level.index == 0 {
+            0
+        } else {
+            1 << MAP_FANOUT_LOG
+        };
+        let mut entries = vec![UNASSIGNED; level.blocks * fanout];
+        let mut place = |address: u32, block: &Block| {
+            let address = address as usize;
+            let leaf = found.get_mut(address).ok_or(Error::Integrity)?;
+            if *leaf != UNASSIGNED || block.leaf as usize >= level.leaves {
+                return Err(Error::Integrity);
+            }
+            *leaf = block.leaf;
+            let slots = &mut entries[address * fanout..(address + 1) * fanout];
+            for (slot, bytes) in slots.iter_mut().zip(block.payload.as_chunks::<4>().0) {
+                *slot = u32::from_le_bytes(*bytes);
+            }
+            Ok(())
+        };
+        for (address, block) in &level.stash {
+            place(*address, block)?;
+        }
+        let mut versions = vec![0_u64; 2 * level.leaves - 1];
+        versions[0] = level.root_version;
+        for heap in 0..versions.len() {
+            let depth = (heap + 1).ilog2() as usize;
+            let sealed = read(level.base + heap)?;
+            let plain = level.open(heap, versions[heap], sealed.as_ref())?;
+            let (left, right) = level.decode_header(depth, &plain)?;
+            if depth < level.height {
+                if left.checked_add(right) != Some(versions[heap]) {
+                    return Err(Error::Integrity);
+                }
+                versions[2 * heap + 1] = left;
+                versions[2 * heap + 2] = right;
+            }
+            let mut blocks = BTreeMap::new();
+            level.decode_slots_into(heap, depth, &plain, &mut blocks)?;
+            for (address, block) in &blocks {
+                place(*address, block)?;
+            }
+        }
+        // Entries past the last block of the level below must be unassigned.
+        below.resize(entries.len(), UNASSIGNED);
+        if entries != below {
+            return Err(Error::Integrity);
+        }
+        below = found;
+    }
+    if top != below {
+        return Err(Error::Integrity);
+    }
+    Ok(())
+}
+
 fn domain_string(level: u32) -> Result<[u8; DOMAIN_LEN], Error> {
     let text = if level == 0 {
         "oblivion/rec-oram/v1/level-0/data".to_string()
@@ -621,13 +642,277 @@ fn random_leaf(leaves: usize) -> Result<usize, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::RecursiveOram;
-    use crate::MemoryBackend;
+    use super::{Block, HEADER, MAP_PAYLOAD, RecursiveOram, UNASSIGNED, Z, audit};
+    use crate::{Backend, Error, MemoryBackend};
+    use zeroize::Zeroizing;
+
+    type Store = RecursiveOram<MemoryBackend>;
+
+    /// A store with every even block written, checked to be valid before a test breaks it.
+    /// 8 blocks have no map level; 300 blocks have one, whose last block has 4 spare entries.
+    fn valid_store(blocks: usize) -> Store {
+        let mut store = RecursiveOram::new(blocks, 16, 128, MemoryBackend::default()).unwrap();
+        for address in (0..blocks).step_by(2) {
+            store.write(address, &[address as u8; 16]).unwrap();
+        }
+        store.check_invariants().unwrap();
+        store
+    }
+
+    /// A never-accessed 8-block store with blocks 0 and 1 added to its stash and top map.
+    fn store_with_two_stash_blocks(stash_limit: usize, max_stash: usize) -> Store {
+        let mut store = RecursiveOram::new(8, 16, stash_limit, MemoryBackend::default()).unwrap();
+        for address in 0..2 {
+            store.top[address as usize] = 3;
+            store.levels[0].stash.insert(address, block(3));
+        }
+        store.levels[0].max_stash = max_stash;
+        store
+    }
+
+    fn block(leaf: u32) -> Block {
+        Block {
+            leaf,
+            payload: Zeroizing::new(vec![0; 16]),
+        }
+    }
+
+    /// Offers each bucket plaintext of a level to `edit`, in index order. Re-seals the
+    /// first one it reports as changed, at its unchanged version, and stops.
+    fn edit_bucket(
+        store: &mut Store,
+        level: usize,
+        mut edit: impl FnMut(usize, &mut [u8]) -> bool,
+    ) {
+        let base = store.levels[level].base;
+        let mut versions = vec![store.levels[level].root_version];
+        for heap in 0..2 * store.levels[level].leaves - 1 {
+            let sealed = store.backend.read_bucket(base + heap).unwrap();
+            let version = versions[heap];
+            let mut plain = store.levels[level].open(heap, version, &sealed).unwrap();
+            versions.extend([word(&plain, 0), word(&plain, 8)]);
+            if edit(heap, &mut plain) {
+                let sealed = store.levels[level].seal(heap, version, &plain).unwrap();
+                store.backend.write_bucket(base + heap, &sealed).unwrap();
+                return;
+            }
+        }
+        panic!("no bucket was edited");
+    }
+
+    /// Changes the first map entry in the level 1 tree that `edit` accepts. `edit` gets
+    /// the child address and its entry.
+    fn edit_map_entry(store: &mut Store, edit: impl Fn(u32, u32) -> Option<u32>) {
+        edit_bucket(store, 1, |_, plain| {
+            for slot in 0..Z {
+                let at = HEADER + slot * (8 + MAP_PAYLOAD);
+                let address = half(plain, at);
+                if address == UNASSIGNED {
+                    continue;
+                }
+                for entry in 0..8 {
+                    let at = at + 8 + 4 * entry;
+                    if let Some(new) = edit(address * 8 + entry as u32, half(plain, at)) {
+                        plain[at..at + 4].copy_from_slice(&new.to_le_bytes());
+                        return true;
+                    }
+                }
+            }
+            false
+        });
+    }
+
+    fn half(bytes: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+    }
+
+    fn word(bytes: &[u8], at: usize) -> u64 {
+        u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
+    }
+
+    #[track_caller]
+    fn assert_rejected(mut store: Store) {
+        let result = store.check_invariants();
+        assert!(matches!(result, Err(Error::Integrity)), "{result:?}");
+        assert!(store.is_poisoned());
+    }
 
     #[test]
     fn accessor_reports_configuration() {
         let store = RecursiveOram::new(300, 16, 128, MemoryBackend::default()).unwrap();
         assert_eq!(store.blocks(), 300);
         assert_eq!(store.block_bytes(), 16);
+    }
+
+    #[test]
+    fn audit_accepts_valid_state() {
+        // Zero, one and two map levels, unused and used.
+        for blocks in [1, 8, 300, 1024] {
+            let mut store = RecursiveOram::new(blocks, 16, 128, MemoryBackend::default()).unwrap();
+            store.check_invariants().unwrap();
+            for address in (0..blocks).step_by(3) {
+                store.write(address, &[7; 16]).unwrap();
+            }
+            let mut order = Vec::new();
+            let backend = &mut store.backend;
+            audit(&store.levels, &store.top, store.stash_limit, |bucket| {
+                order.push(bucket);
+                backend.read_bucket(bucket)
+            })
+            .unwrap();
+            let last = store.levels.last().unwrap();
+            let total = last.base + 2 * last.leaves - 1;
+            assert!(order.into_iter().eq(0..total), "reads each bucket in order");
+        }
+        store_with_two_stash_blocks(2, 2)
+            .check_invariants()
+            .unwrap();
+    }
+
+    #[test]
+    fn audit_rejects_stash_block_also_in_tree() {
+        let mut store = valid_store(8);
+        let level = &mut store.levels[0];
+        let address = (0..8)
+            .step_by(2)
+            .find(|a| !level.stash.contains_key(a))
+            .unwrap();
+        level
+            .stash
+            .insert(address, block(store.top[address as usize]));
+        level.max_stash = level.stash.len();
+        assert_rejected(store);
+    }
+
+    #[test]
+    fn audit_rejects_stash_block_out_of_range() {
+        let mut store = store_with_two_stash_blocks(3, 3);
+        store.levels[0].stash.insert(8, block(3));
+        assert_rejected(store);
+
+        let mut store = store_with_two_stash_blocks(2, 2);
+        store.levels[0].stash.insert(0, block(8));
+        store.top[0] = 8;
+        assert_rejected(store);
+    }
+
+    #[test]
+    fn audit_rejects_map_entry_with_wrong_leaf() {
+        let mut store = valid_store(8);
+        store.top[0] ^= 1;
+        assert_rejected(store);
+
+        let mut store = valid_store(300);
+        edit_map_entry(&mut store, |_, leaf| {
+            (leaf != UNASSIGNED).then_some(leaf ^ 1)
+        });
+        assert_rejected(store);
+    }
+
+    #[test]
+    fn audit_rejects_assigned_map_entry_without_block() {
+        let mut store = valid_store(8);
+        store.top[1] = 0;
+        assert_rejected(store);
+
+        let mut store = valid_store(300);
+        edit_map_entry(&mut store, |child, leaf| {
+            (child < 300 && leaf == UNASSIGNED).then_some(0)
+        });
+        assert_rejected(store);
+    }
+
+    #[test]
+    fn audit_rejects_unassigned_map_entry_with_block() {
+        let mut store = valid_store(8);
+        store.top[0] = UNASSIGNED;
+        assert_rejected(store);
+
+        let mut store = valid_store(300);
+        edit_map_entry(&mut store, |_, leaf| {
+            (leaf != UNASSIGNED).then_some(UNASSIGNED)
+        });
+        assert_rejected(store);
+    }
+
+    #[test]
+    fn audit_rejects_map_entry_past_last_block() {
+        let mut store = valid_store(300);
+        // The entry is in map block 37, which must be in the tree to be edited there.
+        while store.levels[1].stash.contains_key(&37) {
+            store.read(298).unwrap();
+        }
+        edit_map_entry(&mut store, |child, _| (child >= 300).then_some(0));
+        assert_rejected(store);
+    }
+
+    #[test]
+    fn audit_rejects_stash_count_above_limit() {
+        // The same two blocks pass with a limit of 2 in audit_accepts_valid_state.
+        assert_rejected(store_with_two_stash_blocks(1, 2));
+    }
+
+    #[test]
+    fn audit_rejects_stash_count_above_recorded_largest() {
+        assert_rejected(store_with_two_stash_blocks(2, 1));
+    }
+
+    #[test]
+    fn audit_rejects_nonzero_child_version_in_leaf_bucket() {
+        let mut store = valid_store(8);
+        edit_bucket(&mut store, 0, |heap, plain| {
+            plain[0] = 1;
+            heap == 7
+        });
+        assert_rejected(store);
+    }
+
+    #[test]
+    fn audit_rejects_broken_parent_sum() {
+        // The root opens at its new version, but its children still add up to the old one.
+        let mut store = valid_store(8);
+        let sealed = store.backend.read_bucket(0).unwrap();
+        let level = &mut store.levels[0];
+        let plain = level.open(0, level.root_version, &sealed).unwrap();
+        level.root_version += 1;
+        let sealed = level.seal(0, level.root_version, &plain).unwrap();
+        store.backend.write_bucket(0, &sealed).unwrap();
+        assert_rejected(store);
+    }
+
+    #[test]
+    fn audit_rejects_unequal_root_versions() {
+        // One extra, otherwise valid, path rewrite in the data level only.
+        let mut store = valid_store(300);
+        let mut candidate = store.levels[0].stash.clone();
+        let read = store.read_path(0, 0, &mut candidate).unwrap();
+        store.write_path(0, &read, candidate).unwrap();
+        assert_rejected(store);
+    }
+
+    #[test]
+    fn audit_rejects_block_off_its_path() {
+        // Move a block's leaf and its map entry together, so only its place is wrong.
+        let mut store = valid_store(8);
+        // Reading block 0 until it rests in a leaf bucket makes every other leaf off path.
+        let mut moved = None;
+        while moved.is_none() {
+            store.read(0).unwrap();
+            let leaf = store.top[0];
+            edit_bucket(&mut store, 0, |heap, plain| {
+                for slot in 0..Z {
+                    let at = HEADER + slot * (8 + 16);
+                    if heap >= 7 && half(plain, at) == 0 {
+                        plain[at + 4..at + 8].copy_from_slice(&(leaf ^ 1).to_le_bytes());
+                        moved = Some(leaf ^ 1);
+                        return true;
+                    }
+                }
+                // The last bucket is re-sealed unchanged when block 0 is higher up.
+                heap == 14
+            });
+        }
+        store.top[0] = moved.unwrap();
+        assert_rejected(store);
     }
 }
