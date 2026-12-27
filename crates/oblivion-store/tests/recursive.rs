@@ -274,3 +274,375 @@ fn check_invariants_detects_a_replayed_child() {
     store.backend_mut().write_bucket(1, &old).unwrap();
     assert!(store.check_invariants().is_err());
 }
+
+/// Design section 5: K is the smallest value for which ceil(N / 8^K) is at most 64, and
+/// the top map holds those blocks. Returns (K, top-map entries).
+fn design_levels(blocks: usize) -> (usize, usize) {
+    let (mut k, mut m) = (0_usize, blocks);
+    while m > 64 {
+        m = m.div_ceil(8);
+        k += 1;
+    }
+    (k, m)
+}
+
+/// Runs the oracle at one size and checks the level count and top map against the design.
+fn check_oracle_at_size(blocks: usize, ops: usize, seed: u64) {
+    let (k, top) = design_levels(blocks);
+    let mut store = store(blocks, 16);
+    run_oracle(&mut store, blocks, 16, ops, seed);
+    let stats = store.stats();
+    assert_eq!(stats.levels, k + 1, "N = {blocks}: levels are K + 1");
+    assert_eq!(stats.top_entries, top, "N = {blocks}");
+    store.check_invariants().unwrap();
+}
+
+#[test]
+fn oracle_one_block_matches_model() {
+    // N = 1: K = 0, and the top map holds the one data leaf.
+    check_oracle_at_size(1, 500, 0x0102_0304_0506_0708);
+}
+
+#[test]
+fn oracle_sixty_four_blocks_has_no_map_level() {
+    // N = 64: K = 0.
+    check_oracle_at_size(64, 1_000, 0x1111_2222_3333_4444);
+}
+
+#[test]
+fn oracle_sixty_five_blocks_matches_model() {
+    // N = 65: K = 1, and the top map holds 9 entries.
+    check_oracle_at_size(65, 1_000, 0x5555_6666_7777_8888);
+}
+
+#[test]
+fn oracle_one_thousand_blocks_matches_model() {
+    // N = 1,000: K = 2, and the top map holds 16 entries.
+    check_oracle_at_size(1_000, 1_000, 0x9999_aaaa_bbbb_cccc);
+}
+
+#[test]
+fn oracle_above_4096_blocks_has_three_map_levels() {
+    // N = 4,097 is the smallest N with K = 3: four levels and a top map of 9 entries.
+    check_oracle_at_size(4_097, 1_000, 0xdddd_eeee_ffff_0001);
+}
+
+#[test]
+fn exact_trusted_bytes_and_bytes_per_access_at_2_to_the_10() {
+    // Design section 5, B = 64, N = 2^10: 15,184 trusted bytes and 12,608 bytes per access
+    // (2 x (11 x 332 + 8 x 204 + 5 x 204)).
+    let mut store = RecursiveOram::new(1 << 10, 64, 128, MemoryBackend::default()).unwrap();
+    assert_eq!(store.stats().levels, 3);
+    assert_eq!(store.stats().trusted_bytes, 15_184);
+    store.backend_mut().take_trace();
+    store.write(1, &[7; 64]).unwrap();
+    let write_bytes: usize = store
+        .backend_mut()
+        .take_trace()
+        .iter()
+        .map(|e| e.bytes)
+        .sum();
+    store.read(1).unwrap();
+    let read_bytes: usize = store
+        .backend_mut()
+        .take_trace()
+        .iter()
+        .map(|e| e.bytes)
+        .sum();
+    assert_eq!(write_bytes, 12_608);
+    assert_eq!(read_bytes, 12_608);
+}
+
+#[test]
+fn exact_trusted_bytes_and_bytes_per_access_at_2_to_the_14() {
+    // Design section 5, B = 64, N = 2^14: 21,056 trusted bytes and 20,976 bytes per access
+    // (2 x (15 x 332 + 27 x 204)). The N = 2^18 figures are not rebuilt here: the store
+    // would need about 189 MB in a debug build. They are in
+    // experiments/results/recursive-oram-20261226/measure.json.
+    let mut store = RecursiveOram::new(1 << 14, 64, 128, MemoryBackend::default()).unwrap();
+    assert_eq!(store.stats().levels, 4);
+    assert_eq!(store.stats().trusted_bytes, 21_056);
+    store.backend_mut().take_trace();
+    store.write(1, &[7; 64]).unwrap();
+    let write_bytes: usize = store
+        .backend_mut()
+        .take_trace()
+        .iter()
+        .map(|e| e.bytes)
+        .sum();
+    store.read(1).unwrap();
+    let read_bytes: usize = store
+        .backend_mut()
+        .take_trace()
+        .iter()
+        .map(|e| e.bytes)
+        .sum();
+    assert_eq!(write_bytes, 20_976);
+    assert_eq!(read_bytes, 20_976);
+}
+
+/// Backend that fails at write number `writes_until_failure` (0-based) and counts every
+/// call, so a test can check that a poisoned controller does no I/O.
+struct CountingFailingBackend {
+    inner: MemoryBackend,
+    writes_until_failure: usize,
+    reads: usize,
+    writes: usize,
+}
+impl Backend for CountingFailingBackend {
+    fn read_bucket(&mut self, bucket: usize) -> Result<Vec<u8>, Error> {
+        self.reads += 1;
+        self.inner.read_bucket(bucket)
+    }
+    fn write_bucket(&mut self, bucket: usize, bytes: &[u8]) -> Result<(), Error> {
+        self.writes += 1;
+        if self.writes_until_failure == 0 {
+            return Err(Error::Backend("injected write failure".into()));
+        }
+        self.writes_until_failure -= 1;
+        self.inner.write_bucket(bucket, bytes)
+    }
+}
+
+#[test]
+fn backend_failure_at_each_write_of_an_access_poisons_the_controller() {
+    // N = 300 with one map level: every access reads and writes 10 data buckets and
+    // 7 map buckets, so 17 writes. The fault is injected at each of them in turn.
+    const WRITES_PER_ACCESS: usize = 17;
+    let backend = CountingFailingBackend {
+        inner: MemoryBackend::default(),
+        writes_until_failure: usize::MAX,
+        reads: 0,
+        writes: 0,
+    };
+    let mut clean = RecursiveOram::new(300, 16, 128, backend).unwrap();
+    clean.backend_mut().reads = 0;
+    clean.backend_mut().writes = 0;
+    clean.write(5, &[1; 16]).unwrap();
+    assert_eq!(clean.backend_mut().writes, WRITES_PER_ACCESS);
+    assert_eq!(clean.backend_mut().reads, WRITES_PER_ACCESS);
+
+    for position in 0..WRITES_PER_ACCESS {
+        // Setup writes 1,150 buckets, so the fault is armed only after construction.
+        let backend = CountingFailingBackend {
+            inner: MemoryBackend::default(),
+            writes_until_failure: usize::MAX,
+            reads: 0,
+            writes: 0,
+        };
+        let mut store = RecursiveOram::new(300, 16, 128, backend).unwrap();
+        store.backend_mut().writes_until_failure = position;
+        store.backend_mut().reads = 0;
+        store.backend_mut().writes = 0;
+        let result = store.write(5, &[1; 16]);
+        assert!(
+            matches!(result, Err(Error::Backend(_))),
+            "position {position}: {result:?}"
+        );
+        // Writes 0 to `position` were attempted; the access stopped at the failure.
+        assert_eq!(
+            store.backend_mut().writes,
+            position + 1,
+            "position {position}"
+        );
+        assert!(store.is_poisoned(), "position {position}");
+
+        let reads = store.backend_mut().reads;
+        let writes = store.backend_mut().writes;
+        assert!(
+            matches!(store.read(5), Err(Error::Poisoned)),
+            "position {position}"
+        );
+        assert!(matches!(store.write(5, &[2; 16]), Err(Error::Poisoned)));
+        assert!(matches!(store.check_invariants(), Err(Error::Poisoned)));
+        assert_eq!(
+            store.backend_mut().reads,
+            reads,
+            "position {position}: poisoned read"
+        );
+        assert_eq!(
+            store.backend_mut().writes,
+            writes,
+            "position {position}: poisoned write"
+        );
+    }
+}
+
+/// Backend that acknowledges the next write to `target` without storing it.
+struct DroppingBackend {
+    inner: MemoryBackend,
+    target: Option<usize>,
+}
+impl Backend for DroppingBackend {
+    fn read_bucket(&mut self, bucket: usize) -> Result<Vec<u8>, Error> {
+        self.inner.read_bucket(bucket)
+    }
+    fn write_bucket(&mut self, bucket: usize, bytes: &[u8]) -> Result<(), Error> {
+        if self.target == Some(bucket) {
+            self.target = None;
+            return Ok(());
+        }
+        self.inner.write_bucket(bucket, bytes)
+    }
+}
+
+/// N = 300 at B = 32, so both trees have 204-byte buckets. The data tree is level 0 with
+/// 1,023 buckets, so level 1 (the map tree, 127 buckets) starts at global bucket 1,023.
+/// Heap node h of a level is global bucket base + h.
+fn global(level: usize, heap: usize) -> usize {
+    [0, 1_023][level] + heap
+}
+
+/// Runs `steps` random writes and keeps the plain model in step with them.
+fn churn<B: Backend>(
+    store: &mut RecursiveOram<B>,
+    model: &mut [Vec<u8>],
+    rng: &mut Rng,
+    steps: usize,
+) {
+    let block_bytes = model[0].len();
+    for step in 0..steps {
+        let address = (rng.next() % model.len() as u64) as usize;
+        let value: Vec<u8> = (0..block_bytes)
+            .map(|i| (rng.next() as u8) ^ (step as u8) ^ (i as u8))
+            .collect();
+        store.write(address, &value).unwrap();
+        model[address] = value;
+    }
+}
+
+/// Reads until one read fails. Every successful read must match the model, so a silent
+/// wrong read fails the test.
+fn read_until_error<B: Backend>(store: &mut RecursiveOram<B>, model: &[Vec<u8>]) -> Error {
+    for step in 0..500_usize {
+        let address = (step * 7) % model.len();
+        match store.read(address) {
+            Ok(value) => assert_eq!(value, model[address], "silent wrong read at {address}"),
+            Err(error) => return error,
+        }
+    }
+    panic!("no read failed in 500 accesses");
+}
+
+/// Control: before any tampering, every block reads back as the model. A later failure
+/// then comes from the tampering, not from a broken store.
+fn assert_clean_reads<B: Backend>(store: &mut RecursiveOram<B>, model: &[Vec<u8>]) {
+    for (address, value) in model.iter().enumerate() {
+        assert_eq!(
+            &store.read(address).unwrap(),
+            value,
+            "control read at {address}"
+        );
+    }
+}
+
+/// The tampered state must give a typed error, and the controller must then be poisoned.
+fn assert_detected<B: Backend>(store: &mut RecursiveOram<B>, model: &[Vec<u8>], case: &str) {
+    let error = read_until_error(store, model);
+    assert!(
+        matches!(error, Error::Authentication | Error::Integrity),
+        "{case}: {error:?}"
+    );
+    assert!(store.is_poisoned(), "{case}");
+    assert!(matches!(store.read(0), Err(Error::Poisoned)), "{case}");
+}
+
+/// Writes, keeps the bytes of `heaps` at `level` from before the writes, then puts those
+/// old bytes back, so the controller sees replayed buckets.
+fn replay_old_buckets(level: usize, heaps: &[usize]) {
+    let case = format!("level {level}, heaps {heaps:?}");
+    let mut store = store(300, 32);
+    assert_eq!(
+        store.backend_mut().read_bucket(1_149).unwrap().len(),
+        204,
+        "{case}"
+    );
+    assert!(store.backend_mut().read_bucket(1_150).is_err(), "{case}");
+    let mut model = vec![vec![0u8; 32]; 300];
+    let mut rng = Rng(0x3141_5926_5358_9793);
+    churn(&mut store, &mut model, &mut rng, 60);
+    let globals: Vec<usize> = heaps.iter().map(|&h| global(level, h)).collect();
+    let old: Vec<Vec<u8>> = globals
+        .iter()
+        .map(|&g| store.backend_mut().read_bucket(g).unwrap())
+        .collect();
+    churn(&mut store, &mut model, &mut rng, 120);
+    for (&g, bytes) in globals.iter().zip(&old) {
+        let current = store.backend_mut().read_bucket(g).unwrap();
+        assert_ne!(&current, bytes, "{case}: bucket {g} was not rewritten");
+    }
+    assert_clean_reads(&mut store, &model);
+    for (&g, bytes) in globals.iter().zip(&old) {
+        store.backend_mut().write_bucket(g, bytes).unwrap();
+    }
+    assert_detected(&mut store, &model, &case);
+}
+
+#[test]
+fn replayed_single_child_is_rejected_at_each_level() {
+    // Level 0 is the data tree; level 1 is a map level.
+    for level in 0..2 {
+        replay_old_buckets(level, &[1]);
+    }
+}
+
+#[test]
+fn replayed_child_with_grandchild_is_rejected_at_each_level() {
+    // Heap 3 is the left child of heap 1, so the two are on one path.
+    for level in 0..2 {
+        replay_old_buckets(level, &[1, 3]);
+    }
+}
+
+#[test]
+fn replayed_child_grandchild_and_root_are_rejected_at_each_level() {
+    // The trusted root version still says the child moved on, so the child fails first.
+    for level in 0..2 {
+        replay_old_buckets(level, &[0, 1, 3]);
+    }
+}
+
+#[test]
+fn dropped_write_is_detected_at_each_level() {
+    for level in 0..2 {
+        for heap in [0, 1] {
+            let case = format!("level {level}, dropped heap {heap}");
+            let backend = DroppingBackend {
+                inner: MemoryBackend::default(),
+                target: None,
+            };
+            let mut store = RecursiveOram::new(300, 32, 128, backend).unwrap();
+            let mut model = vec![vec![0u8; 32]; 300];
+            let mut rng = Rng(0x2718_2818_2845_9045);
+            churn(&mut store, &mut model, &mut rng, 60);
+            assert_clean_reads(&mut store, &model);
+            store.backend_mut().target = Some(global(level, heap));
+            assert_detected(&mut store, &model, &case);
+            assert_eq!(
+                store.backend_mut().target,
+                None,
+                "{case}: no write was dropped"
+            );
+        }
+    }
+}
+
+#[test]
+fn swapped_buckets_between_levels_are_rejected() {
+    // Each pair puts a bucket of level 1 where level 0 expects its own, and the reverse.
+    for (heap_a, heap_b) in [(0, 0), (1, 1)] {
+        let case = format!("data heap {heap_a} with map heap {heap_b}");
+        let mut store = store(300, 32);
+        let mut model = vec![vec![0u8; 32]; 300];
+        let mut rng = Rng(0x1357_9bdf_2468_ace0);
+        churn(&mut store, &mut model, &mut rng, 60);
+        assert_clean_reads(&mut store, &model);
+        let a = global(0, heap_a);
+        let b = global(1, heap_b);
+        let bytes_a = store.backend_mut().read_bucket(a).unwrap();
+        let bytes_b = store.backend_mut().read_bucket(b).unwrap();
+        store.backend_mut().write_bucket(a, &bytes_b).unwrap();
+        store.backend_mut().write_bucket(b, &bytes_a).unwrap();
+        assert_detected(&mut store, &model, &case);
+    }
+}
