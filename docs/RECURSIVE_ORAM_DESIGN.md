@@ -493,8 +493,8 @@ successful accesses only.
 - **No hardware isolation.** The controller is trusted by assumption. Neither a
   process nor Wasmtime is a TEE.
 - **No rollback resistance across a restart.** The first version had no recovery
-  at all. The library checkpoint and restore added on 2026-12-27 (opt-in; not
-  used by the runtime; `738631163`, `c39b46878`) do not detect a rollback of both
+  at all. The library checkpoint and restore added on 2026-12-27 (opt-in; the
+  worker uses it only when `OBLIVION_ORAM_STORE=recursive` is set; `738631163`, `c39b46878`) do not detect a rollback of both
   the trusted handle and the snapshot.
 - **No constant-time or data-oblivious controller.** Stash search, eviction and
   map-entry access depend on private data. Trusted memory access is outside the
@@ -547,10 +547,11 @@ Tests needed before O11 changes status:
 1. **Storage limit.** N = 2^18 fits at B = 64 but not at B = 256. Raising the
    limit is a separate decision.
 2. **Runtime use.** Library checkpoint and restore exist since 2026-12-27
-   (`738631163`, `c39b46878`), but the durable worker still uses `PathOram`. The
-   opt-in runtime mode is steps 9 to 15 of the
+   (`738631163`, `c39b46878`). The durable worker uses `PathOram` by default. The
+   opt-in runtime mode, selected by `OBLIVION_ORAM_STORE=recursive` (`f179f6aec`),
+   is steps 9 to 13 of the
    [checkpoint plan](RECURSIVE_ORAM_CHECKPOINT_DESIGN_20261227.md#4-ordered-steps)
-   and waits for an owner decision.
+   and is done. Step 15, the final check, has no record here.
 3. **Stash limit.** S = 128 is carried over from `PathOram`. Reconsider it after
    the bit-reversed measurement. For a 2^-128 target, the paper's Z = 4
    extrapolation suggests 147.

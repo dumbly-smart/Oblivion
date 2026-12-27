@@ -93,8 +93,8 @@ unimplemented. The runner now reports per-principal maxima under basic
 sequential composition across the `dp_laplace` releases retained in one
 experiment artifact. Its simulation trials reuse synthetic principal IDs by
 round-robin request order; this is an accounting check against that stated
-synthetic identity model, not a real user model. There is no persistent ledger
-across separate runner invocations, so deployments must account separately.
+synthetic identity model, not a real user model. An opt-in persistent ledger
+([PRIVACY_LEDGER.md](PRIVACY_LEDGER.md), `eaf4ae382`) extends this across separate batch runs when it is used. Without it, there is no ledger across runner invocations, so deployments must account separately.
 Existing bounded-user studies remain unauthenticated; these new runner options
 do not retroactively change their evidence.
 

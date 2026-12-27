@@ -2420,6 +2420,8 @@ Not run for these commits: the full validator, the two ignored long tiers and th
 failpoint feature tests. The hosted CI result is not recorded here. The last full
 validation in this file is at `904d648cf`.
 
+Dated update, 2026-12-27: hosted CI run `52104485595` (Rust quality gates, head `ced77d480d0663d1a07760ffe85b94de3dde0e0c`) concluded `success`. Run `52116500911` (head `b11b22cbf79926eef0897810ec6e1b59752f5f87`) concluded `success`.
+
 Limits:
 
 - Restore keeps block leaves, so a storage observer of the old and restored
