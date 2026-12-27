@@ -1,5 +1,5 @@
 use crate::Status;
-use oblivion_store::{Backend, PathOram};
+use oblivion_store::{Backend, PathOram, RecursiveOram};
 use std::{
     sync::{Arc, Mutex},
     time::Instant,
@@ -26,6 +26,20 @@ impl<B: Backend + Send> BlockStorage for PathOram<B> {
     }
     fn write(&mut self, address: usize, data: &[u8]) -> wasmtime::Result<()> {
         PathOram::write(self, address, data).map_err(wasmtime::Error::new)
+    }
+}
+impl<B: Backend + Send> BlockStorage for RecursiveOram<B> {
+    fn blocks(&self) -> usize {
+        RecursiveOram::blocks(self)
+    }
+    fn block_bytes(&self) -> usize {
+        RecursiveOram::block_bytes(self)
+    }
+    fn read(&mut self, address: usize) -> wasmtime::Result<Vec<u8>> {
+        RecursiveOram::read(self, address).map_err(wasmtime::Error::new)
+    }
+    fn write(&mut self, address: usize, data: &[u8]) -> wasmtime::Result<()> {
+        RecursiveOram::write(self, address, data).map_err(wasmtime::Error::new)
     }
 }
 

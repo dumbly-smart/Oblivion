@@ -1,5 +1,5 @@
-use oblivion_exec::{Class, Executor, Status};
-use oblivion_store::{Config, MemoryBackend, PathOram, StorageDirection};
+use oblivion_exec::{BlockStorage, Class, Executor, Status};
+use oblivion_store::{Config, MemoryBackend, PathOram, RecursiveOram, StorageDirection};
 use std::sync::{Arc, Mutex};
 
 fn state() -> Arc<Mutex<PathOram<MemoryBackend>>> {
@@ -194,4 +194,77 @@ fn trusted_driver_can_prepare_before_owning_the_response_publication_deadline() 
     // Caller must reserve and enforce the remaining class interval before
     // publishing this PRIVATE object. This is not an externally padded API.
     assert!(result.total_ns < 1_000_000_000);
+}
+
+fn recursive_state() -> Arc<Mutex<RecursiveOram<MemoryBackend>>> {
+    let mut oram = RecursiveOram::new(8, 64, 128, MemoryBackend::default()).unwrap();
+    oram.backend_mut().take_trace();
+    Arc::new(Mutex::new(oram))
+}
+
+#[test]
+fn recursive_store_matches_path_store() {
+    let mut executor = Executor::new(storage_test_class()).unwrap();
+    executor
+        .register(
+            4,
+            include_bytes!("../../../examples/wasm-functions/stateful.wat"),
+        )
+        .unwrap();
+    let path = state();
+    let recursive = recursive_state();
+    let path_storage: Arc<Mutex<dyn BlockStorage>> = path.clone();
+    let recursive_storage: Arc<Mutex<dyn BlockStorage>> = recursive.clone();
+    let mut outcomes = Vec::new();
+    for storage in [path_storage, recursive_storage] {
+        let mut results = Vec::new();
+        for address in [0, 3, 3, 7] {
+            let mut input = [0; 64];
+            input[4] = address;
+            let result = executor.execute(4, &input, storage.clone());
+            assert_eq!(result.status, Status::Success, "address {address}");
+            results.push((result.status, result.body));
+        }
+        let blocks = (0..8)
+            .map(|address| storage.lock().unwrap().read(address).unwrap())
+            .collect::<Vec<_>>();
+        outcomes.push((results, blocks));
+    }
+    assert_eq!(outcomes[0], outcomes[1]);
+}
+
+#[test]
+fn recursive_invocation_schedule_is_input_independent() {
+    let storage = recursive_state();
+    let mut executor = Executor::new(storage_test_class()).unwrap();
+    executor
+        .register(
+            4,
+            include_bytes!("../../../examples/wasm-functions/stateful.wat"),
+        )
+        .unwrap();
+    // Real inputs address block 3; dummy inputs are all zero and address block 0.
+    let mut real = [0; 64];
+    real[4] = 3;
+    let dummy = [0; 64];
+    let mut reference = None;
+    for input in [&real, &dummy, &real, &dummy] {
+        assert_eq!(
+            executor.execute(4, input, storage.clone()).status,
+            Status::Success
+        );
+        let schedule = storage
+            .lock()
+            .unwrap()
+            .backend_mut()
+            .take_trace()
+            .iter()
+            .map(|e| (e.direction, e.bytes))
+            .collect::<Vec<_>>();
+        assert!(!schedule.is_empty());
+        match &reference {
+            None => reference = Some(schedule),
+            Some(expected) => assert_eq!(&schedule, expected),
+        }
+    }
 }
