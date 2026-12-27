@@ -52,6 +52,7 @@ def commands(with_reference=True):
     return result+[
         [sys.executable, '-m', 'unittest', 'discover', '-s', 'research/tests'],
         ['cargo', 'test', '--locked', '--release', '-p', 'oblivion-store', 'million_operation_oracle', '--', '--ignored', '--exact'],
+        ['cargo', 'test', '--locked', '--release', '-p', 'oblivion-store', '--test', 'recursive', 'oracle_one_hundred_thousand_operations_release_tier', '--', '--ignored', '--exact', '--test-threads=1'],
     ]
 
 
