@@ -94,6 +94,28 @@ impl Backend for Counting {
     }
 }
 
+/// Memory backend that fails write number `fail_at` (0-based, counted over every write
+/// it receives) and passes the others to the inner backend. The counter outlives the
+/// backend, because `restore` consumes it.
+struct FailingAt {
+    inner: MemoryBackend,
+    fail_at: usize,
+    writes: Rc<Cell<usize>>,
+}
+impl Backend for FailingAt {
+    fn read_bucket(&mut self, bucket: usize) -> Result<Vec<u8>, Error> {
+        self.inner.read_bucket(bucket)
+    }
+    fn write_bucket(&mut self, bucket: usize, bytes: &[u8]) -> Result<(), Error> {
+        let index = self.writes.get();
+        self.writes.set(index + 1);
+        if index == self.fail_at {
+            return Err(Error::Backend("injected write failure".into()));
+        }
+        self.inner.write_bucket(bucket, bytes)
+    }
+}
+
 fn word(value: u64) -> [u8; 8] {
     value.to_le_bytes()
 }
@@ -171,6 +193,33 @@ fn baseline(directory: &Directory) -> (PathBuf, TrustedCheckpoint) {
             set(plain, TOP_AT + 4 * address as usize, &half(3));
         }
     });
+    (path, trusted)
+}
+
+// Plaintext offsets for N = 300, B = 64, stash limit 128: two levels. Level 0 has 128
+// stash slots of 72 bytes and level 1 has 38 of 40 bytes. The top map has 38 entries.
+// Lengths are from `plaintext_bytes` in src/recursive/checkpoint.rs.
+const LEVEL1_AT: usize = 88;
+const LEVEL1_KEY_AT: usize = LEVEL1_AT;
+const LEVEL1_NONCE_AT: usize = LEVEL1_AT + 32;
+const LEVEL1_ROOT_VERSION_AT: usize = LEVEL1_NONCE_AT + 8;
+const LEVEL1_STASH_COUNT_AT: usize = LEVEL1_ROOT_VERSION_AT + 16;
+const LEVEL0_KEY_AT: usize = 24;
+const LEVEL1_STASH_AT: usize = 9_368;
+const TOP300_AT: usize = 10_888;
+const PLAINTEXT_300: usize = 376_584;
+const AEAD_TAG_BYTES: usize = 16;
+
+/// A fresh 300-block snapshot, re-sealed unchanged, so each case below changes one field.
+/// Every top-map entry is unassigned, because the store has no writes.
+fn baseline_300(directory: &Directory) -> (PathBuf, TrustedCheckpoint) {
+    let mut store = RecursiveOram::new(300, 64, 128, MemoryBackend::default()).unwrap();
+    let path = directory.path("baseline-300");
+    let fresh = store.checkpoint(&path).unwrap();
+    let trusted = reseal(&path, &fresh, |_| {});
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(bytes.len() - HEADER - AEAD_TAG_BYTES, PLAINTEXT_300);
+    assert_eq!(&bytes[..8], RECURSIVE_TAG);
     (path, trusted)
 }
 
@@ -481,4 +530,136 @@ fn path_snapshot_is_rejected_by_recursive_restore_and_the_reverse() {
         Err(Error::Authentication)
     ));
     assert_eq!(writes.get(), before, "a failed restore wrote buckets");
+}
+
+#[test]
+fn restore_write_failure_returns_no_controller_and_allows_retry() {
+    let directory = Directory::new();
+    let mut store = RecursiveOram::new(300, 64, 128, MemoryBackend::default()).unwrap();
+    for address in 0..300 {
+        store.write(address, &[address as u8; 64]).unwrap();
+    }
+    let trusted = store.checkpoint(directory.path("snapshot")).unwrap();
+    // A successful restore writes each bucket once: 1,023 in the level 0 tree, then 127
+    // in the level 1 tree. The failing indices below are taken from that order.
+    let (backend, writes) = Counting::new();
+    RecursiveOram::restore(directory.path("snapshot"), &trusted, backend).unwrap();
+    assert_eq!(writes.get(), 1_150);
+    for fail_at in [0, 1, 1_022, 1_023, 1_149] {
+        let writes = Rc::new(Cell::new(0));
+        let backend = FailingAt {
+            inner: MemoryBackend::default(),
+            fail_at,
+            writes: Rc::clone(&writes),
+        };
+        let error = match RecursiveOram::restore(directory.path("snapshot"), &trusted, backend) {
+            Ok(_) => panic!("restore succeeded although write {fail_at} failed"),
+            Err(error) => error,
+        };
+        assert!(
+            matches!(error, Error::Backend(_)),
+            "write {fail_at}: unexpected error {error:?}"
+        );
+        assert_eq!(
+            writes.get(),
+            fail_at + 1,
+            "write {fail_at}: restore kept writing after the failure"
+        );
+    }
+    // The snapshot is unchanged, so a restore into a fresh backend returns the same contents.
+    let mut restored = RecursiveOram::restore(
+        directory.path("snapshot"),
+        &trusted,
+        MemoryBackend::default(),
+    )
+    .unwrap();
+    for address in 0..300 {
+        assert_eq!(restored.read(address).unwrap(), vec![address as u8; 64]);
+    }
+    restored.check_invariants().unwrap();
+}
+
+#[test]
+fn forged_baseline_300_restores_with_a_map_level() {
+    // Positive control for the N = 300 cases below: an unchanged re-seal is accepted, and
+    // restore writes every bucket of both levels.
+    let directory = Directory::new();
+    let (path, trusted) = baseline_300(&directory);
+    let (backend, writes) = Counting::new();
+    let mut restored = RecursiveOram::restore(&path, &trusted, backend).unwrap();
+    assert_eq!(writes.get(), 1_150);
+    assert_eq!(restored.read(299).unwrap(), vec![0; 64]);
+    restored.check_invariants().unwrap();
+}
+
+#[test]
+fn malformed_300_level1_root_version_is_rejected() {
+    let directory = Directory::new();
+    let (path, trusted) = baseline_300(&directory);
+    let trusted = reseal(&path, &trusted, |plain| {
+        set(plain, LEVEL1_ROOT_VERSION_AT, &word(1))
+    });
+    assert_rejected(&path, &trusted, |e| matches!(e, Error::Integrity));
+}
+
+#[test]
+fn malformed_300_level1_nonce_zero_is_rejected() {
+    let directory = Directory::new();
+    let (path, trusted) = baseline_300(&directory);
+    let trusted = reseal(&path, &trusted, |plain| {
+        set(plain, LEVEL1_NONCE_AT, &word(0))
+    });
+    assert_rejected(&path, &trusted, |e| matches!(e, Error::Integrity));
+}
+
+#[test]
+fn malformed_300_level1_stash_count_above_slots_is_rejected() {
+    let directory = Directory::new();
+    let (path, trusted) = baseline_300(&directory);
+    // Level 1 has min(128, 38) = 38 slots, so a count of 39 is over the slot count.
+    let trusted = reseal(&path, &trusted, |plain| {
+        set(plain, LEVEL1_STASH_COUNT_AT, &word(39))
+    });
+    assert_rejected(&path, &trusted, |e| matches!(e, Error::Integrity));
+}
+
+#[test]
+fn malformed_300_level1_unused_stash_slot_is_rejected() {
+    let directory = Directory::new();
+    let (path, trusted) = baseline_300(&directory);
+    // The store is fresh, so every level 1 slot is unused. Byte 8 of slot 0 is its payload.
+    let trusted = reseal(&path, &trusted, |plain| {
+        plain[LEVEL1_STASH_AT + 8] = 1;
+    });
+    assert_rejected(&path, &trusted, |e| matches!(e, Error::Integrity));
+}
+
+#[test]
+fn malformed_300_top_map_leaf_past_level1_leaves_is_rejected() {
+    let directory = Directory::new();
+    let (path, trusted) = baseline_300(&directory);
+    // Level 1 has 64 leaves, so leaf 64 is out of range.
+    let trusted = reseal(&path, &trusted, |plain| set(plain, TOP300_AT, &half(64)));
+    assert_rejected(&path, &trusted, |e| matches!(e, Error::Integrity));
+}
+
+#[test]
+fn malformed_300_top_map_entry_without_block_is_rejected() {
+    let directory = Directory::new();
+    let (path, trusted) = baseline_300(&directory);
+    // Entry 0 names leaf 3, but no level 1 block with address 0 exists.
+    let trusted = reseal(&path, &trusted, |plain| set(plain, TOP300_AT, &half(3)));
+    assert_rejected(&path, &trusted, |e| matches!(e, Error::Integrity));
+}
+
+#[test]
+fn malformed_300_level_keys_swapped_is_rejected() {
+    let directory = Directory::new();
+    let (path, trusted) = baseline_300(&directory);
+    let trusted = reseal(&path, &trusted, |plain| {
+        for offset in 0..32 {
+            plain.swap(LEVEL0_KEY_AT + offset, LEVEL1_KEY_AT + offset);
+        }
+    });
+    assert_rejected(&path, &trusted, |e| matches!(e, Error::Authentication));
 }
