@@ -11,7 +11,7 @@ use std::{
 
 /// Bound on the complete encrypted checkpoint, including trusted metadata.
 pub const MAX_SNAPSHOT_BYTES: usize = 256 * 1024 * 1024;
-const HEADER: usize = 32;
+pub(crate) const HEADER: usize = 32;
 /// Header magic of `PathOram` snapshots. Each store type uses its own.
 const PATH_TAG: &[u8; 8] = b"OBLSNAP1";
 /// Size of the exported secret handle for `TrustedCheckpoint`.
@@ -482,7 +482,7 @@ pub(crate) fn open_snapshot(
     Ok((plain, trusted.generation))
 }
 
-fn put(bytes: &mut Vec<u8>, value: u64) {
+pub(crate) fn put(bytes: &mut Vec<u8>, value: u64) {
     bytes.extend_from_slice(&value.to_le_bytes());
 }
 struct Decoder<'a> {
@@ -503,7 +503,7 @@ impl<'a> Decoder<'a> {
         usize::try_from(self.u64()?).map_err(|_| Error::Integrity)
     }
 }
-fn validate_nonce(
+pub(crate) fn validate_nonce(
     sealed: &[u8],
     next: u64,
     seen: &mut std::collections::BTreeSet<u64>,

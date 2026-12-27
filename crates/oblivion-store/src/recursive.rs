@@ -9,6 +9,8 @@
 //! across a controller restart. Storage access is visible at bucket granularity. The
 //! controller poisons itself after any uncertain write.
 
+mod checkpoint;
+
 use crate::{Backend, Error};
 use chacha20poly1305::{
     ChaCha20Poly1305, KeyInit, Nonce,
@@ -42,6 +44,8 @@ pub struct RecursiveStats {
     pub levels: usize,
     pub top_entries: usize,
     pub max_stash_blocks: Vec<usize>,
+    /// Accounted bytes, not memory use. Omits the key copy kept for checkpoints, the
+    /// checkpoint generation, buffers and allocator overhead.
     pub trusted_bytes: usize,
 }
 
@@ -59,6 +63,8 @@ struct Level {
     leaves: usize,
     height: usize,
     base: usize,
+    /// The key inside `cipher`, kept because a checkpoint must save it.
+    key: Zeroizing<[u8; 32]>,
     cipher: ChaCha20Poly1305,
     nonce: u64,
     root_version: u64,
@@ -74,6 +80,11 @@ struct PathRead {
 }
 
 impl Level {
+    /// Sealed bucket size: nonce, child versions, slots and tag.
+    fn bucket_bytes(&self) -> usize {
+        12 + HEADER + Z * (8 + self.payload) + 16
+    }
+
     fn decode_header(&self, depth: usize, plain: &[u8]) -> Result<(u64, u64), Error> {
         let left = u64::from_le_bytes(plain[0..8].try_into().map_err(|_| Error::Integrity)?);
         let right = u64::from_le_bytes(plain[8..16].try_into().map_err(|_| Error::Integrity)?);
@@ -158,8 +169,7 @@ impl Level {
     }
 
     fn open(&self, heap: usize, version: u64, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
-        let expected_len = 44 + Z * (8 + self.payload);
-        if sealed.len() != expected_len {
+        if sealed.len() != self.bucket_bytes() {
             return Err(Error::Authentication);
         }
         let aad = self.aad(heap, version);
@@ -181,6 +191,8 @@ pub struct RecursiveOram<B: Backend> {
     levels: Vec<Level>,
     top: Vec<u32>,
     stash_limit: usize,
+    /// Generation of the last published checkpoint, or 0 if there is none.
+    checkpoint_generation: u64,
     poisoned: bool,
 }
 
@@ -220,6 +232,7 @@ impl<B: Backend> RecursiveOram<B> {
                 )
             };
             let leaves = count.next_power_of_two();
+            let key = level_key(&seed, index as u32)?;
             let level = Level {
                 index: index as u32,
                 domain: domain_string(index as u32)?,
@@ -228,7 +241,9 @@ impl<B: Backend> RecursiveOram<B> {
                 leaves,
                 height: leaves.trailing_zeros() as usize,
                 base,
-                cipher: level_cipher(&seed, index as u32)?,
+                cipher: ChaCha20Poly1305::new_from_slice(key.as_ref())
+                    .map_err(|_| Error::Configuration)?,
+                key,
                 nonce: 0,
                 root_version: 0,
                 stash: BTreeMap::new(),
@@ -244,6 +259,7 @@ impl<B: Backend> RecursiveOram<B> {
             levels,
             top: vec![UNASSIGNED; top_len],
             stash_limit,
+            checkpoint_generation: 0,
             poisoned: false,
         };
         for level in 0..store.levels.len() {
@@ -609,7 +625,7 @@ fn domain_string(level: u32) -> Result<[u8; DOMAIN_LEN], Error> {
     Ok(out)
 }
 
-fn level_cipher(seed: &[u8; 32], level: u32) -> Result<ChaCha20Poly1305, Error> {
+fn level_key(seed: &[u8; 32], level: u32) -> Result<Zeroizing<[u8; 32]>, Error> {
     let domain = domain_string(level)?;
     let mut info = domain.to_vec();
     info.extend_from_slice(b"/bucket-aead");
@@ -617,7 +633,7 @@ fn level_cipher(seed: &[u8; 32], level: u32) -> Result<ChaCha20Poly1305, Error> 
     Hkdf::<Sha256>::new(Some(b"oblivion/v1"), seed)
         .expand(&info, key.as_mut())
         .map_err(|_| Error::Configuration)?;
-    ChaCha20Poly1305::new_from_slice(key.as_ref()).map_err(|_| Error::Configuration)
+    Ok(key)
 }
 
 fn fresh_payload(level: usize, payload: usize) -> Vec<u8> {
