@@ -346,18 +346,26 @@ commits a new receipt and checkpoint, then the test server closes the TLS
 connection before sending the response. The client must report an indeterminate
 commit; a new `confirm` connection must return the exact response and receipt,
 and the stored checkpoint must still be at generation 1. This verifies the
-commit-then-lost-reply reconciliation contract at the handler boundary. The
-fault harness intentionally skips the response write rather than killing the
-production witness process, so socket/process crash timing is still broader
-fault-injection work.
+commit-then-lost-reply reconciliation contract at the handler boundary. This
+harness skips the response write rather than killing the witness. Separate
+tests in `crates/oblivion-anchor/tests/witness_commit_crash.rs` SIGKILL the real
+witness process immediately before and after the SQLite COMMIT and restart it:
+a kill before COMMIT leaves the previous generation and one retry advances it,
+and a kill after COMMIT preserves the exact receipt. Their client is the anchor
+adapter. Restarting the witness while a real worker is paused between snapshot
+publication and anchor commit is not yet tested.
 
 Local mode obtains a cooperative same-host per-slot advisory lock through the
-Unix invocation client before restore/readiness. Remote mode has no distributed
-lease. The witness's generation compare-and-swap rejects a stale writer, but
-workers can compute from the same prior state and only one may publish. Snapshot
-files remain local, so losing a host or its state directory is not repaired by
-the witness. A worker that loses a CAS race fails; it does not merge state or
-retry automatically. External side effects are not covered by the receipt and
+Unix invocation client before restore/readiness. Remote mode acquires the
+per-slot witness lease described in section 5.3.1 before it loads the
+checkpoint, so a second worker for the slot fails at startup while the lease is
+unexpired. A worker that loses its lease, for example in a network partition,
+may keep executing, but the witness rejects its commits. Snapshot files are
+local by default, so losing a host or its state directory is not repaired by
+the witness. The opt-in [shared snapshot directory](docs/REMOTE_SHARED_SNAPSHOTS.md)
+lets a replacement worker restore without the old state directory, but it has
+been tested on one host only. A worker whose commit is rejected fails; it does
+not merge state or retry automatically. External side effects are not covered by the receipt and
 checkpoint transaction.
 
 ## 6. SSE: encrypted search and its limits

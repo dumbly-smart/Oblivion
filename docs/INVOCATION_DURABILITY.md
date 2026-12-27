@@ -77,10 +77,15 @@ start a new worker without stale-lock cleanup. The persistent mode-0600 lock
 file is adjacent to the anchor socket; its parent directory must be writable
 by the executor account and protected from untrusted replacement. This is a
 same-host advisory lock, not a service protocol fence: direct protocol or
-`AnchorDatabase` callers and separate hosts can bypass it. Remote mode has no
-distributed lease. Checkpoint compare-and-swap rejects a stale publication,
-but does not fence execution or provide multi-host recovery. Neither mode
-makes arbitrary side effects transactional.
+`AnchorDatabase` callers and separate hosts can bypass it. Remote mode uses a
+30-second per-slot writer lease held at the witness instead. The worker
+acquires it before loading the checkpoint; while it is unexpired, a second
+remote client for that slot fails with `WriterLeaseAlreadyActive`. Each commit
+carries a fencing token that the witness checks in the same transaction, so an
+expired or superseded worker cannot commit. The lease does not stop such a
+worker from executing, and it does not provide multi-host recovery. See
+[remote writer leases](REMOTE_WRITER_LEASES.md). Neither mode makes arbitrary
+side effects transactional.
 
 The built-in demo generates ephemeral signing keys and random IDs per run.
 Applications that need retries across process/session restarts must retain the
@@ -151,12 +156,18 @@ The witness sees the mTLS client identity, slot, signed invocation identifier
 and request digest, response bytes, checkpoint handle, and timing. The finish
 request contents let it distinguish receipt hits from misses. TLS hides those
 fields from a passive network observer, who still sees endpoints, connection
-timing, fixed-capacity frame sizes, cadence, and failures. Snapshot files
-remain on the executor host; the witness stores only receipts and checkpoint
-records. It is a single SQLite operator: database rollback, compromise, loss,
-or unavailability defeats freshness or availability. The runtime does not get
-a distributed writer lease, multi-host fencing, snapshot replication, or host
-failover.
+timing, fixed-capacity frame sizes, cadence, and failures. By default,
+snapshot files remain on the executor host. The optional
+`OBLIVION_SHARED_SNAPSHOT_DIR` setting also publishes them to an
+operator-provided shared directory, where workers never prune them; it has been
+tested on one host filesystem only
+([shared snapshots](REMOTE_SHARED_SNAPSHOTS.md)). The witness stores no
+snapshot files, only receipts, checkpoint records, and writer-lease state. It
+is a single SQLite operator: database rollback, compromise, loss, or
+unavailability defeats freshness or availability. The writer lease fences
+commits at this one witness; the runtime does not provide witness replication,
+snapshot replication, or host failover, and operation across separate hosts is
+untested.
 
 Example worker configuration (certificate and policy provisioning are
 deployment-specific):
@@ -178,10 +189,13 @@ This makes checkpointed ORAM state and the receipt atomic at the SQLite anchor;
 it does not provide exactly-once behavior for arbitrary external side effects.
 The runtime must persist/fsync a snapshot before asking the anchor to commit
 its pointer and receipt. The local worker API serializes cooperating worker
-processes for a state slot before execution. Remote mode has no corresponding
-distributed lock. Raw protocol clients, direct database users, or separate
-hosts are outside the local lock's scope and must serialize writers
-themselves; checkpoint CAS remains the final stale-writer check.
+processes for a state slot before execution. Raw protocol clients, direct
+database users, or separate hosts are outside the local lock's scope and must
+serialize writers themselves; checkpoint CAS remains the final stale-writer
+check for them. In remote mode the witness lease admits one active writer per
+slot and fences its commits, in addition to checkpoint CAS. It does not cover
+direct database access on the witness, shared-snapshot file operations, or
+external side effects.
 
 The SQLite database can still be rolled back from an old backup, and host root
 can inspect or replace it. The local service is not a TEE and does not protect
@@ -207,8 +221,12 @@ to-slot authorization, and SQLite-backed request handler. The handler commits
 the checkpoint and receipt; the test then omits the TLS response, verifies the
 client returns `CommitIndeterminate`, reconnects with `confirm`, checks the
 exact response and receipt, and reads generation 1 from the committed
-checkpoint. Fault injection replaces only the response-write step; it does
-not kill the production `serve_mtls` process at the socket boundary. Broader
-process-crash testing remains open. Documentation must retain the single-
-writer, rollback, host-root, unverified request-digest, and external-side-
-effect limitations.
+checkpoint. Fault injection replaces only the response-write step. Separate
+`test-failpoints` tests in `crates/oblivion-anchor/tests/witness_commit_crash.rs`
+SIGKILL the real witness process immediately before and after the SQLite
+COMMIT, restart it on the same database, and check the receipt and generation.
+Their client is the anchor adapter, not a worker process. Still open are a
+witness restart while a real worker is paused between snapshot publication and
+anchor commit, a kill during the response write, and power loss. Documentation
+must retain the single-writer, rollback, host-root, unverified request-digest,
+and external-side-effect limitations.

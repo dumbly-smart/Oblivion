@@ -134,10 +134,12 @@ publication and after remote mTLS/shared-snapshot publication. The remote test
 checks that the shared orphan remains unreferenced, prior receipts and
 generation remain intact, takeover is rejected during the persisted lease,
 and retry plus replay advance once after lease expiry. It uses one process
-witness and one local filesystem. Remote witness-process restart at this
-exact commit boundary, real mount, separate-host, power-loss, and storage-
-server claims still require further testing or external deployment
-facilities.
+witness and one local filesystem. Separate anchor tests (`8992c266b`) kill the
+witness process on both sides of the SQLite COMMIT, with the anchor adapter as
+the client. Still open is a witness restart while a real worker is paused
+between snapshot publication and anchor commit. Real mount, separate-host,
+power-loss, and storage-server claims also require further testing or external
+deployment facilities.
 
 One full workspace attempt missed the `original_demo_defaults_remain_eight_epochs_and_150ms_per_client`
 deadline; its isolated rerun passed. A second full serial workspace run passed
