@@ -72,6 +72,23 @@ struct Level {
     max_stash: usize,
 }
 
+/// The random leaves one access draws for a level.
+struct FreshLeaves {
+    /// The accessed block's next leaf.
+    new: usize,
+    /// The path to read if the block has no leaf yet. Drawn even when it is not needed.
+    spare: usize,
+}
+
+impl FreshLeaves {
+    fn draw(leaves: usize) -> Result<Self, Error> {
+        Ok(Self {
+            new: random_leaf(leaves)?,
+            spare: random_leaf(leaves)?,
+        })
+    }
+}
+
 /// What one path read produced for a level.
 struct PathRead {
     leaf: usize,
@@ -309,14 +326,21 @@ impl<B: Backend> RecursiveOram<B> {
         let indices: Vec<usize> = (0..=top_level)
             .map(|i| address >> (MAP_FANOUT_LOG as usize * i))
             .collect();
+        // Every leaf is drawn before any state change or I/O, and the number of draws is
+        // fixed. A randomness failure therefore leaves storage as it was.
+        let fresh = self
+            .levels
+            .iter()
+            .map(|level| FreshLeaves::draw(level.leaves))
+            .collect::<Result<Vec<_>, _>>()?;
         let entry = self.top[indices[top_level]];
         let mut exists = entry != UNASSIGNED;
         let mut old_leaf = if exists {
             entry as usize
         } else {
-            random_leaf(self.levels[top_level].leaves)?
+            fresh[top_level].spare
         };
-        let mut new_leaf = random_leaf(self.levels[top_level].leaves)?;
+        let mut new_leaf = fresh[top_level].new;
         self.top[indices[top_level]] = new_leaf as u32;
 
         let mut previous = Vec::new();
@@ -360,9 +384,9 @@ impl<B: Backend> RecursiveOram<B> {
                 let child_old = if child_exists {
                     stored as usize
                 } else {
-                    random_leaf(self.levels[child_level].leaves)?
+                    fresh[child_level].spare
                 };
-                let child_new = random_leaf(self.levels[child_level].leaves)?;
+                let child_new = fresh[child_level].new;
                 block.payload[at..at + 4].copy_from_slice(&(child_new as u32).to_le_bytes());
                 exists = child_exists;
                 old_leaf = child_old;
@@ -672,6 +696,10 @@ fn node(leaf: usize, depth: usize, height: usize) -> usize {
 }
 
 fn random_leaf(leaves: usize) -> Result<usize, Error> {
+    #[cfg(test)]
+    if let Some(injected) = tests::injected_leaf() {
+        return injected;
+    }
     let mut bytes = [0u8; 8];
     OsRng
         .try_fill_bytes(&mut bytes)
@@ -682,10 +710,74 @@ fn random_leaf(leaves: usize) -> Result<usize, Error> {
 #[cfg(test)]
 mod tests {
     use super::{Block, HEADER, MAP_PAYLOAD, RecursiveOram, UNASSIGNED, Z, audit};
-    use crate::{Backend, Error, MemoryBackend};
+    use crate::{Backend, Error, MemoryBackend, StorageDirection};
+    use std::{cell::RefCell, collections::VecDeque};
     use zeroize::Zeroizing;
 
     type Store = RecursiveOram<MemoryBackend>;
+
+    thread_local! {
+        static INJECTED: RefCell<Option<VecDeque<usize>>> = const { RefCell::new(None) };
+    }
+
+    /// Replaces the OS leaf source on this thread until dropped. Draws past the end of the
+    /// list fail as if the OS source had failed.
+    struct Injection;
+    impl Injection {
+        fn new(leaves: &[usize]) -> Self {
+            INJECTED.set(Some(leaves.iter().copied().collect()));
+            Self
+        }
+        fn unused(&self) -> usize {
+            INJECTED.with_borrow(|leaves| leaves.as_ref().unwrap().len())
+        }
+    }
+    impl Drop for Injection {
+        fn drop(&mut self) {
+            INJECTED.set(None);
+        }
+    }
+
+    /// The next injected draw, or `None` when no injection is active.
+    pub(super) fn injected_leaf() -> Option<Result<usize, Error>> {
+        INJECTED.with_borrow_mut(|leaves| {
+            leaves
+                .as_mut()
+                .map(|leaves| leaves.pop_front().ok_or(Error::Randomness))
+        })
+    }
+
+    /// Trace without timestamps: direction, global bucket index and size.
+    type Events = Vec<(StorageDirection, usize, usize)>;
+
+    fn events(store: &mut Store) -> Events {
+        let trace = store.backend.take_trace();
+        trace
+            .into_iter()
+            .map(|e| (e.direction, e.bucket, e.bytes))
+            .collect()
+    }
+
+    /// First global bucket, height and sealed bucket size of levels 0 to 2 at N = 1,024
+    /// and B = 16, written out from the design rather than read from the controller.
+    const GEOMETRY_1024: [(usize, usize, usize); 3] =
+        [(0, 10, 140), (2_047, 7, 204), (2_302, 4, 204)];
+
+    /// The design's section 3 sequence at N = 1,024, for one leaf per level (0 to 2): from
+    /// the top level down, one path read root to leaf, then the same path written.
+    fn design_sequence(leaves: [usize; 3]) -> Events {
+        let mut expected = Vec::new();
+        for level in [2, 1, 0] {
+            let (base, height, bytes) = GEOMETRY_1024[level];
+            for direction in [StorageDirection::Read, StorageDirection::Write] {
+                for depth in 0..=height {
+                    let heap = (1 << depth) - 1 + (leaves[level] >> (height - depth));
+                    expected.push((direction, base + heap, bytes));
+                }
+            }
+        }
+        expected
+    }
 
     /// A store with every even block written, checked to be valid before a test breaks it.
     /// 8 blocks have no map level; 300 blocks have one, whose last block has 4 spare entries.
@@ -953,5 +1045,97 @@ mod tests {
         }
         store.top[0] = moved.unwrap();
         assert_rejected(store);
+    }
+
+    #[test]
+    fn failed_leaf_draw_changes_nothing() {
+        // K = 2, so an access makes 2(K + 1) = 6 draws. Address 5 is assigned at every
+        // level and address 900 at none.
+        for address in [5, 900] {
+            for allowed in 0..6 {
+                let mut store =
+                    RecursiveOram::new(1024, 16, 128, MemoryBackend::default()).unwrap();
+                store.write(5, &[9; 16]).unwrap();
+                let top = store.top.clone();
+                store.backend.take_trace();
+
+                let injection = Injection::new(&vec![0; allowed]);
+                let error = store.write(address, &[1; 16]).unwrap_err();
+                assert_eq!(injection.unused(), 0);
+                drop(injection);
+
+                let case = format!("address {address}, draw {allowed} fails");
+                assert!(matches!(error, Error::Randomness), "{case}: {error:?}");
+                assert_eq!(error.to_string(), "secure randomness unavailable");
+                assert_eq!(events(&mut store), [], "{case}: no reads or writes");
+                assert_eq!(store.top, top, "{case}");
+                assert!(store.levels.iter().all(|l| l.root_version == 1), "{case}");
+                assert!(matches!(store.read(5), Err(Error::Poisoned)), "{case}");
+                assert_eq!(events(&mut store), [], "{case}: poisoned call does no I/O");
+            }
+        }
+    }
+
+    #[test]
+    fn injected_leaves_give_the_design_trace_for_reads_and_writes() {
+        // Per access: address, draws as [new, spare] for levels 0, 1, 2, and the leaf each
+        // level must read. 701 shares the map blocks of 700 but is itself unassigned.
+        let accesses = [
+            (700, [[11, 1000], [22, 100], [3, 13]], [1000, 100, 13]),
+            (700, [[511, 1], [77, 2], [9, 4]], [11, 22, 3]),
+            (701, [[600, 321], [5, 6], [15, 7]], [321, 77, 9]),
+            (700, [[0, 8], [127, 8], [0, 8]], [511, 5, 15]),
+        ];
+        let new = || {
+            let mut store = RecursiveOram::new(1024, 16, 128, MemoryBackend::default()).unwrap();
+            store.backend.take_trace();
+            store
+        };
+        let (mut reader, mut writer) = (new(), new());
+        for (step, (address, draws, leaves)) in accesses.into_iter().enumerate() {
+            let expected = design_sequence(leaves);
+
+            let injection = Injection::new(draws.as_flattened());
+            reader.read(address).unwrap();
+            assert_eq!(injection.unused(), 0, "read {step} makes all 6 draws");
+            drop(injection);
+            assert_eq!(events(&mut reader), expected, "read {step}");
+
+            let injection = Injection::new(draws.as_flattened());
+            writer.write(address, &[step as u8; 16]).unwrap();
+            assert_eq!(injection.unused(), 0, "write {step} makes all 6 draws");
+            drop(injection);
+            assert_eq!(events(&mut writer), expected, "write {step}");
+        }
+        reader.check_invariants().unwrap();
+        writer.check_invariants().unwrap();
+    }
+
+    /// Uses OS randomness and no injection, so it also runs against code that draws its
+    /// leaves in another order.
+    #[test]
+    fn access_trace_keeps_the_design_shape() {
+        let mut store = RecursiveOram::new(1024, 16, 128, MemoryBackend::default()).unwrap();
+        store.backend.take_trace();
+        for step in 0..200 {
+            let address = step * 37 % 64;
+            if step % 2 == 0 {
+                store.write(address, &[step as u8; 16]).unwrap();
+            } else {
+                store.read(address).unwrap();
+            }
+            let trace = events(&mut store);
+            // The last event of each level is the write of its leaf bucket.
+            let leaf = |level: usize, last: usize| {
+                let (base, height, _) = GEOMETRY_1024[level];
+                trace[last].1 - base - ((1 << height) - 1)
+            };
+            assert_eq!(trace.len(), 48);
+            assert_eq!(
+                trace,
+                design_sequence([leaf(0, 47), leaf(1, 25), leaf(2, 9)]),
+                "step {step}"
+            );
+        }
     }
 }
