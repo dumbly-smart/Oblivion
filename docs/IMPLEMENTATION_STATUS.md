@@ -2439,3 +2439,40 @@ Limits:
 
 Steps 9 to 15, an opt-in runtime mode, are not done and wait for an owner
 decision.
+
+## 2026-12-27 runtime opt-in for the recursive store (steps 9-13) at source b11b22cbf
+
+The worker can run the recursive store with `OBLIVION_ORAM_STORE=recursive`. The
+default is `PathOram`. The commits are:
+
+- `c8ee5187c`: `BlockStorage` for `RecursiveOram`. Tests
+  `recursive_store_matches_path_store` and
+  `recursive_invocation_schedule_is_input_independent`. The second compares
+  direction and bytes per event for four invocations; it does not compare bucket
+  indices or timing.
+- `dcd6ead3c`: `local_service_recursive.rs`, the anchor restart test over the
+  SQLite local anchor with `RecursiveOram` (`recursive_anchor_restart_restores_state`).
+  No test uses the recursive store with the mTLS witness.
+- `f179f6aec`: the worker store enum and the setting. Parser test
+  `oram_store_setting_parses`. A snapshot written in one mode fails to restore in
+  the other (`snapshots_restore_only_as_the_store_kind_that_wrote_them`).
+- `a53a61e1e`: `"oram_store":"recursive"` in the schedule metadata, present only
+  when selected (`demo_metadata_reports_oram_store`). The demo reads the setting
+  before creating its output directory.
+- `b11b22cbf`: process tests in `tests/pipeline.rs`:
+  `invalid_oram_store_fails_before_readiness`,
+  `recursive_durable_worker_survives_restart` (counters 1, 1, 2), and
+  `mode_mismatch_path_snapshot_refuses_recursive` and
+  `mode_mismatch_recursive_snapshot_refuses_path` (both fail with
+  `Authentication`, and the snapshot and anchor record are unchanged).
+
+Validation at `b11b22cbf` and the docs commit that follows it: the project
+validator (`scripts/validate.py`) exited 0 on all ten commands, including the
+workspace gates (359 passed, 0 failed, 2 ignored), the reference workspace, the
+release build, the Python suite (368 tests, OK), and the million-operation ORAM
+oracle (passed in 70.9 s). The server suite with `--features test-failpoints`
+passed 57 tests, 0 failed.
+
+Not measured: the recursive store's memory or throughput in the worker, which
+uses N = 8 and has no map levels. The mode is trusted deployment configuration,
+and changing it is not a migration.
