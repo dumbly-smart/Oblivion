@@ -1,6 +1,29 @@
 //! Tests for the recursive position-map Path ORAM. Design: docs/RECURSIVE_ORAM_DESIGN.md.
 
-use oblivion_store::{Backend, Error, MemoryBackend, RecursiveOram};
+use oblivion_store::{Backend, Error, MemoryBackend, RecursiveOram, StorageDirection};
+use rand::{RngCore, rngs::OsRng};
+use std::path::PathBuf;
+
+struct Directory(PathBuf);
+impl Directory {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "oblivion-recursive-{}-{}",
+            std::process::id(),
+            OsRng.next_u64()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 fn store(blocks: usize, block_bytes: usize) -> RecursiveOram<MemoryBackend> {
     let mut store = RecursiveOram::new(blocks, block_bytes, 128, MemoryBackend::default()).unwrap();
@@ -97,6 +120,46 @@ fn stash_stays_within_the_limit() {
         "{:?}",
         stats.max_stash_blocks
     );
+}
+
+/// Overflow with the smallest limit: one level (N = 8 has no map level), stash_limit = 1.
+/// Overflow is random, and a debug probe (2026-12-27) measured 37 overflows in 25,190
+/// writes, about 1.5e-3 per write. The loop allows 8,000 writes, so the chance of none
+/// is about exp(-12). The stash only grows when an access cannot place blocks on its path.
+#[test]
+fn recursive_stash_overflow_is_typed_poisons_and_writes_nothing() {
+    let directory = Directory::new();
+    let mut store = RecursiveOram::new(8, 8, 1, MemoryBackend::default()).unwrap();
+    let mut overflow = None;
+    for op in 0..8_000usize {
+        store.backend_mut().take_trace();
+        match store.write(op % 8, &[op as u8; 8]) {
+            Ok(()) => assert!(store.stats().max_stash_blocks.iter().all(|&m| m <= 1)),
+            Err(error) => {
+                overflow = Some(error);
+                break;
+            }
+        }
+    }
+    assert!(
+        matches!(overflow, Some(Error::StashOverflow)),
+        "no overflow in 8,000 writes, or another error: {overflow:?}"
+    );
+    // One level, so the check runs before any write: the failing access read the four
+    // buckets of its path (height 3) and wrote none.
+    let trace = store.backend_mut().take_trace();
+    assert_eq!(trace.len(), 4);
+    assert!(trace.iter().all(|e| e.direction == StorageDirection::Read));
+    // Poisoned: later calls fail before any I/O, and the checkpoint publishes no file.
+    assert!(store.is_poisoned());
+    assert!(matches!(store.read(0), Err(Error::Poisoned)));
+    assert!(matches!(store.check_invariants(), Err(Error::Poisoned)));
+    assert!(store.backend_mut().take_trace().is_empty());
+    assert!(matches!(
+        store.checkpoint(directory.path("after-overflow")),
+        Err(Error::Poisoned)
+    ));
+    assert!(!directory.path("after-overflow").exists());
 }
 
 #[test]

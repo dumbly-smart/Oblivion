@@ -1,4 +1,27 @@
 use oblivion_store::{Backend, Config, Error, MemoryBackend, PathOram, StorageDirection};
+use rand::{RngCore, rngs::OsRng};
+use std::path::PathBuf;
+
+struct Directory(PathBuf);
+impl Directory {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "oblivion-adversarial-{}-{}",
+            std::process::id(),
+            OsRng.next_u64()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 #[test]
 fn fixed_shape_and_fresh_ciphertext_for_reads_and_writes() {
@@ -123,4 +146,45 @@ fn invalid_configuration_and_inputs_are_bounded() {
     assert!(matches!(store.write(0, &[1]), Err(Error::BlockSize)));
     assert!(store.backend_mut().take_trace().is_empty());
     assert_eq!(store.read(0).unwrap(), vec![0; 16]);
+}
+
+/// Overflow with the smallest useful limit: Z = 1, stash_limit = 1, N = 8. Leaves are
+/// drawn from OsRng, so the test writes until the overflow happens. A debug probe
+/// (2026-12-27) overflowed in 200 of 200 fresh stores, all within 48 writes.
+#[test]
+fn path_oram_stash_overflow_is_typed_poisons_and_writes_nothing() {
+    let directory = Directory::new();
+    let config = Config::with_parameters(8, 8, 1, 1).unwrap();
+    let path_buckets = config.leaves().trailing_zeros() as usize + 1;
+    let mut store = PathOram::new(config, MemoryBackend::default()).unwrap();
+    let mut overflow = None;
+    for op in 0..2_000usize {
+        store.backend_mut().take_trace();
+        match store.write(op % 8, &[op as u8; 8]) {
+            Ok(()) => assert!(store.private_stats().stash_blocks <= 1),
+            Err(error) => {
+                overflow = Some(error);
+                break;
+            }
+        }
+    }
+    assert!(
+        matches!(overflow, Some(Error::StashOverflow)),
+        "no overflow in 2,000 writes, or another error: {overflow:?}"
+    );
+    // The check runs after eviction and before write-back: the failing access read one
+    // path and wrote no bucket.
+    let trace = store.backend_mut().take_trace();
+    assert_eq!(trace.len(), path_buckets);
+    assert!(trace.iter().all(|e| e.direction == StorageDirection::Read));
+    // The controller is poisoned: later calls fail before any I/O, and no checkpoint is made.
+    assert!(matches!(store.read(0), Err(Error::Poisoned)));
+    assert!(matches!(store.write(0, &[1; 8]), Err(Error::Poisoned)));
+    assert!(matches!(store.check_invariants(), Err(Error::Poisoned)));
+    assert!(store.backend_mut().take_trace().is_empty());
+    assert!(matches!(
+        store.checkpoint(directory.path("after-overflow")),
+        Err(Error::Poisoned)
+    ));
+    assert!(!directory.path("after-overflow").exists());
 }
