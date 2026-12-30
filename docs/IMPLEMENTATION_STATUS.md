@@ -2439,8 +2439,9 @@ Limits:
   tests use an in-memory anchor only.
 - No independent cryptographic review has occurred.
 
-Steps 9 to 15, an opt-in runtime mode, are not done and wait for an owner
-decision.
+At this source snapshot, steps 9 to 15, an opt-in runtime mode, were not done
+and awaited an owner decision. The following dated runtime section supersedes
+that status.
 
 ## 2026-12-27 runtime opt-in for the recursive store (steps 9-13) at source b11b22cbf
 

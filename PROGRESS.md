@@ -1,6 +1,7 @@
 # Project progress snapshot
 
-**Updated:** 2026-12-26. Added an opt-in same-host shared snapshot backend for remote
+**Updated:** 2026-12-30. This snapshot preserves the historical 2026-12-26 content date:
+an opt-in same-host shared snapshot backend was added for remote
 invocation workers (`702e1c987`, fix `fa62f21a7`), with real mTLS worker recovery tests
 and SIGKILL-style local failpoint tests. The full validator at `40169a8f1` passed
 (recorded in `docs/IMPLEMENTATION_STATUS.md`). Multi-host, NFS/SMB and power-loss
@@ -243,3 +244,31 @@ servers do not collude; a single trusted witness can be rolled back and sees
 checkpoint handles that contain snapshot keys; SSE is not backward-private;
 the autoscaler is a simulator; and measured attacks cover only their declared
 features and workloads.
+
+## 2026-12-30 final runtime review and ORAM observations
+
+The latest committed base for this update is `26e36d515`. The runtime
+integration through the recursive worker, mTLS witness, restart recovery,
+open-loop metadata, commit-window failure tests, and release-tier recursive
+oracle was reviewed. Open-loop metadata now preserves the configured execution
+deadline when an environment override is set. The stash observations tests no
+longer require OS-random workloads to produce different occupancies.
+Path checkpoints are checked against each observed stash count, with a
+deterministic production checkpoint/restore test for 0, 1, and 2 stash entries.
+Recursive checkpoints already have deterministic length coverage for 0, 1, 2,
+and 8 entries. The observations report now states that random cross-occupancy
+comparisons are conditional.
+
+Validation on this source:
+
+| Command | Exit | Result |
+| --- | ---: | --- |
+| `cargo fmt --all --check` | 0 | clean |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | 0 | clean |
+| `cargo test --locked --workspace -- --test-threads=1` | 0 | passed; 2 long-tier tests ignored by the debug suite |
+| `cargo test --locked -p oblivion-server --features test-failpoints -- --test-threads=1` | 0 | passed, including commit-window failpoint tests |
+
+The default workspace command does not enable the feature-gated commit-window
+tests. The full project validator, Python research suite, and ignored release-tier
+tests were not rerun in this pass. Earlier validation records above remain tied
+to their stated source revisions.
