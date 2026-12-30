@@ -2503,13 +2503,17 @@ fn open_loop_metadata_records_oram_store_only_when_selected() {
             rand::rngs::OsRng.next_u64()
         ))
     };
-    let run = |store: Option<&str>, path: &std::path::Path| {
+    let run = |store: Option<&str>, deadline_ms: Option<&str>, path: &std::path::Path| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_oblivion-server"));
         command
             .args(["open-loop", path.to_str().unwrap(), "150", "2", "2"])
-            .env_remove("OBLIVION_ORAM_STORE");
+            .env_remove("OBLIVION_ORAM_STORE")
+            .env_remove("OBLIVION_EXECUTION_DEADLINE_MS");
         if let Some(store) = store {
             command.env("OBLIVION_ORAM_STORE", store);
+        }
+        if let Some(deadline_ms) = deadline_ms {
+            command.env("OBLIVION_EXECUTION_DEADLINE_MS", deadline_ms);
         }
         command.output().unwrap()
     };
@@ -2520,7 +2524,7 @@ fn open_loop_metadata_records_oram_store_only_when_selected() {
     };
 
     let recursive = fresh_path();
-    let output = run(Some("recursive"), &recursive);
+    let output = run(Some("recursive"), Some("250"), &recursive);
     assert!(
         output.status.success(),
         "{}\n{}",
@@ -2528,10 +2532,13 @@ fn open_loop_metadata_records_oram_store_only_when_selected() {
         fixture_diagnostics(&recursive)
     );
     assert_eq!(configuration(&recursive)["oram_store"], "recursive");
+    assert_eq!(configuration(&recursive)["class_ms"], 250);
+    assert!(configuration(&recursive).get("epochs").is_none());
+    assert!(configuration(&recursive).get("epoch_ms").is_none());
     fs::remove_dir_all(recursive).unwrap();
 
     let unset = fresh_path();
-    let output = run(None, &unset);
+    let output = run(None, None, &unset);
     assert!(
         output.status.success(),
         "{}\n{}",
@@ -2539,10 +2546,13 @@ fn open_loop_metadata_records_oram_store_only_when_selected() {
         fixture_diagnostics(&unset)
     );
     assert!(configuration(&unset).get("oram_store").is_none());
+    assert_eq!(configuration(&unset)["class_ms"], 100);
+    assert!(configuration(&unset).get("epochs").is_none());
+    assert!(configuration(&unset).get("epoch_ms").is_none());
     fs::remove_dir_all(unset).unwrap();
 
     let invalid = fresh_path();
-    let output = run(Some("bogus"), &invalid);
+    let output = run(Some("bogus"), None, &invalid);
     assert!(!output.status.success());
     assert!(!invalid.exists(), "invalid store must create no output");
 }

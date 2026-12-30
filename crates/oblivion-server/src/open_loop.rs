@@ -76,10 +76,20 @@ pub fn run(output: &Path, interval_ms: u64, count: usize, capacity: usize) -> Re
     pipeline::write_metadata(output, 100, 1, false)?;
     let mut metadata: serde_json::Value =
         serde_json::from_slice(&fs::read(output.join("metadata.json"))?)?;
-    metadata["configuration"] = serde_json::json!({"mode":"open-loop","offered_interval_ms":interval_ms,"offered_count":count,"queue_capacity":capacity,"participants":1,"class_ms":100,"slo_ms":250});
+    let class_ms = metadata["configuration"]["class_ms"].clone();
+    let mut configuration = serde_json::json!({
+        "mode": "open-loop",
+        "offered_interval_ms": interval_ms,
+        "offered_count": count,
+        "queue_capacity": capacity,
+        "participants": 1,
+        "class_ms": class_ms,
+        "slo_ms": 250
+    });
     if kind == StoreKind::Recursive {
-        metadata["configuration"]["oram_store"] = serde_json::json!("recursive");
+        configuration["oram_store"] = serde_json::json!("recursive");
     }
+    metadata["configuration"] = configuration;
     metadata["workload"] = serde_json::json!(
         "Independent monotonic producer, constant stateful input; OS-random crypto; bounded drop-tail admission; accepted work uses sequential authenticated epochs"
     );
