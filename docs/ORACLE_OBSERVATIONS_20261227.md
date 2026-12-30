@@ -22,10 +22,22 @@ boundary) and
 - Toolchain: `cargo 1.100.1 (3acc79c0c)`, `rustc 1.100.1 (20ddd0171)`, Arch Linux.
 - Kernel: Linux 6.18.68-1-lts. CPU: Intel Core i7-14650HX, 24 logical CPUs.
 - Profile: `cargo test` default `test` profile (unoptimized, debug assertions on).
-  The observations target took about 6.8 s wall time for all three tests.
+  The original observations target took about 6.8 s wall time for its three
+  measurements; separate unit tests now cover deterministic production fixtures.
 - Randomness: ORAM leaves, bucket keys and snapshot keys come from OS randomness
-  and are not seeded. Exact counts therefore differ between runs. The assertions
-  hold for every run. Workload addresses for tests 2 and 3 use ChaCha20 seeds
+  and are not seeded. Exact counts therefore differ between runs. Each PathOram
+  checkpoint is checked against the formula using its observed stash count; the
+  cross-occupancy comparison runs only if the random workload produces distinct
+  counts. The production checkpoint tests also construct controlled stash states:
+  [`checkpoint_length_tracks_controlled_stash_occupancy`](../crates/oblivion-store/src/oram/recovery.rs)
+  verifies PathOram snapshots with 0, 1 and 2 stash entries against the actual
+  serialized lengths and restores. The recursive production fixture,
+  [`checkpoint_length_is_independent_of_stash`](../crates/oblivion-store/src/recursive/checkpoint.rs),
+  checks snapshot lengths and decoded slots for counts 0, 1, 2 and 8. The recursive
+  observation test checks equal file lengths without requiring distinct
+  high-water marks. Random observation runs do not guarantee different stash
+  occupancies.
+  Workload addresses for tests 2 and 3 use ChaCha20 seeds
   `0x5354_4153_4801 + trial`.
 - Storage: an in-process `Backend` implementation in the test file. Each bucket
   access is recorded through the public `Backend` trait. No network, process
@@ -116,11 +128,13 @@ Measured, per run (three runs):
 - Checkpoints: 84 per run. File length was 28,860 bytes at every checkpoint in
   every run (asserted equal).
 - Distinct high-water marks (`RecursiveStats::max_stash_blocks`) across
-  checkpoints: 3, 2 and 3.
+  checkpoints in the three recorded runs: 3, 2 and 3. The current test reports
+  these marks without requiring that a future random run produce distinct values.
 
 Limit of this measurement: the public API exposes only the high-water mark, not
 the current stash occupancy of a checkpoint. The test therefore compares lengths
-across states that differ in high-water mark, not in current occupancy. The
+across states that differed in high-water mark in the recorded runs, not in
+current occupancy. The current test does not require such a difference. The
 constant length is consistent with the padding described in
 `crates/oblivion-store/src/recursive/checkpoint.rs`, but this test does not verify
 that padding directly.
@@ -133,16 +147,21 @@ or any rollback or freshness property.
 
 - A first version of the recursive test used one store per run. It failed once
   (the stash high-water mark stayed at 0 over 400 writes, which OS randomness
-  allows). It was replaced by the four-trial version above. No result from that
-  version is reported.
+  allows). The four-trial version avoided that failure in the recorded runs, but
+  distinct high-water marks were not a reliable precondition. The current test
+  reports the marks and asserts equal checkpoint lengths without requiring a
+  difference. No result from the one-store version is reported.
 - The PathOram length test was first written with one store. It passed in the runs
-  made, but it has the same failure mode (no stash growth in some runs), so it was
-  replaced by the four-trial version. The one-store results are not reported.
+  made, but it has the same failure mode (no stash growth in some runs). The current
+  test checks each measured checkpoint and applies its cross-occupancy comparison
+  only when the workload produces different counts. The deterministic production
+  fixture is described above. The one-store results are not reported.
 
 ## Not done
 
 - The planner's N = 1,024 probe (200 of 200 leaves) is not reproduced here.
-- The unit test described in the work order (`src/oram/recovery.rs`) was not added,
-  because this task required no production source change and a new test file.
+- The deterministic PathOram production checkpoint fixture covers stash sizes
+  0, 1, and 2. It does not establish that random workloads will produce different
+  occupancies.
 - No linking or distinguishing experiment was run. No control gate applies,
   because no attacker was run.

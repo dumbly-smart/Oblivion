@@ -624,6 +624,36 @@ mod tests {
         }
     }
     #[test]
+    fn checkpoint_length_tracks_controlled_stash_occupancy() {
+        let config = Config::new(16, 16).unwrap();
+        let mut lengths = Vec::new();
+
+        for count in 0..=2 {
+            let snapshot = Snapshot::new();
+            let mut store = PathOram::new(config.clone(), MemoryBackend::default()).unwrap();
+            for id in 0..count {
+                store
+                    .stash
+                    .insert(id, Zeroizing::new(vec![id as u8 + 1; config.block_bytes()]));
+            }
+            store.max_stash = count;
+
+            let trusted = store.checkpoint(&snapshot.0).unwrap();
+            let length = fs::metadata(&snapshot.0).unwrap().len() as usize;
+            lengths.push(length);
+
+            let restored =
+                PathOram::restore(&snapshot.0, &trusted, MemoryBackend::default()).unwrap();
+            assert_eq!(restored.stash, store.stash);
+            assert_eq!(restored.max_stash, count);
+        }
+
+        let slot_bytes = 8 + config.block_bytes();
+        assert_eq!(lengths[1], lengths[0] + slot_bytes);
+        assert_eq!(lengths[2], lengths[0] + 2 * slot_bytes);
+    }
+
+    #[test]
     fn restore_preserves_maps_versions_stash_and_rotates_keys_before_encrypting() {
         let snapshot = Snapshot::new();
         let mut store =
