@@ -272,3 +272,7 @@ The default workspace command does not enable the feature-gated commit-window
 tests. The full project validator, Python research suite, and ignored release-tier
 tests were not rerun in this pass. Earlier validation records above remain tied
 to their stated source revisions.
+
+Hosted CI run `52812703295` for `0f42b429f` failed before creating any jobs;
+GitHub reported a workflow-file issue and exposed no job logs. A rerun was not
+available. The local gates above passed, but hosted verification remains pending.
